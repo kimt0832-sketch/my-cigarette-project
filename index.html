@@ -4,22 +4,23 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Mô phỏng Điếu Thuốc 3D</title>
-    <link rel="stylesheet" href="style.css">
-    
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="./style.css?v=gh-pages2">
+    <!-- Import Importmap cho Three.js, OrbitControls và lil-gui -->
     <script type="importmap">
-  {
-    "imports": {
-      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
-      "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.19/+esm",
-      "three.quarks": "https://esm.sh/three.quarks@0.17.1?external=three",
-      "quarks.core": "https://esm.sh/quarks.core@0.17.1"
-    }
-  }
-</script>
+      {
+        "imports": {
+          "three": "https://unpkg.com/three@0.187.0/build/three.module.js",
+          "three/addons/": "https://unpkg.com/three@0.187.0/examples/jsm/",
+          "three.quarks": "https://unpkg.com/three.quarks@0.18.0/dist/three.quarks.esm.js",
+          "quarks.core": "https://unpkg.com/quarks.core@0.18.0/dist/quarks.core.esm.js",
+          "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.19/+esm"
+        }
+      }
+    </script>
 </head>
 <body>
     <div id="canvas-container"></div>
-    <script type="module" src="main.js"></script>
+    <script type="module" src="./main.js?v=gh-pages4"></script>
 </body>
 </html>

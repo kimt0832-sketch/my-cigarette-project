@@ -292,6 +292,7 @@ export function createCigarette() {
     burnProgress: 0.0,
     burnSpeed: 0.01, // Mặc định 0.01 (tương đương 100 giây cháy hết điếu ở mức 1x)
     lastAshEmitProgress: 0.0,
+    ashTipX: 0.12,
   };
 
   group.onAshFall = null;
@@ -306,7 +307,7 @@ export function createCigarette() {
     tipGroup.position.x = burnFrontX;
 
     const maxAshLen = 0.68;
-    const smoothTipX = Math.min(0.12, burnFrontX + maxAshLen);
+    const smoothTipX = Math.min(state.ashTipX, burnFrontX + maxAshLen);
     burnUniforms.uAshTipX.value = smoothTipX;
 
     if (smoothTipX < 0.118) {
@@ -341,7 +342,13 @@ export function createCigarette() {
   group.resetCigarette = () => {
     state.burnProgress = 0.0;
     state.lastAshEmitProgress = 0.0;
+    state.ashTipX = 0.12;
     ashPlugMesh.visible = false;
+    updateBurnState();
+  };
+
+  group.trimAsh = (stub = 0.14) => {
+    state.ashTipX = Math.min(state.ashTipX, burnUniforms.uBurnX.value + clamp(stub, 0.08, 0.68));
     updateBurnState();
   };
 

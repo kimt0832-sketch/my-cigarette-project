@@ -102,11 +102,12 @@ class EmberSparkBehavior {
 }
 
 export class SparkSystem {
-  constructor(scene, emitter, { radius = 0.36, random = Math.random } = {}) {
+  constructor(scene, emitter, { radius = 0.36, random = Math.random, ashSpan = false } = {}) {
     this.scene = scene;
     this.emitter = emitter ?? null;
     this.radius = radius;
     this.random = random;
+    this.ashSpan = Boolean(ashSpan);
     this.baseRate = 1.8;
     this.heatFactor = 1;
     this.burnProgress = 0;
@@ -119,6 +120,10 @@ export class SparkSystem {
     this.wind = new THREE.Vector3();
     this.tipNormal = new THREE.Vector3(1, 0, 0);
     this.spawnMatrix = new THREE.Matrix4();
+    this.ashOffsetMatrix = new THREE.Matrix4();
+    this.ashBurstMatrix = new THREE.Matrix4();
+    this.sparkFlashIntensity = 0;
+    this.lastFlashPos = new THREE.Vector3();
     this.frames = [];
     this.frameRanges = [[0, 8]];
     this.textures = [];
@@ -314,6 +319,11 @@ export class SparkSystem {
     }
   }
 
+  getAttachedAshLength() {
+    const burnFrontX = -0.22 - this.burnProgress * 5.23;
+    return Math.min(0.68, Math.max(0.18, 0.12 - burnFrontX));
+  }
+
   syncSpawnMatrix() {
     if (this.emitter) {
       this.emitter.updateWorldMatrix(true, false);
@@ -328,6 +338,14 @@ export class SparkSystem {
       this.spawnMatrix.elements[13] = this.tipOverride.y;
       this.spawnMatrix.elements[14] = this.tipOverride.z;
     }
+    if (this.ashSpan) {
+      // Distribute bursts across the attached burning ash crust (+Y on EmberTipAnchor = +X along ash column).
+      const ashLen = this.getAttachedAshLength();
+      const d = 0.05 + this.random() * ashLen * 0.82;
+      const droop = -d * d * 0.055;
+      this.ashOffsetMatrix.makeTranslation(-droop, d, 0);
+      this.spawnMatrix.multiply(this.ashOffsetMatrix);
+    }
     // CircleEmitter emits in local XY (+Z normal); align with EmberCap local XZ (+Y normal) and offset slightly outward.
     this.spawnMatrix.multiply(DISK_TRANSFORM);
   }
@@ -338,6 +356,66 @@ export class SparkSystem {
     this.particleSystem.normalMatrix?.getNormalMatrix?.(this.spawnMatrix);
     const count = 1 + Math.floor(this.random() * this.phaseMaxBurst);
     this.particleSystem.spawn(count, this.particleSystem.emissionState, this.spawnMatrix);
+    const e = this.spawnMatrix.elements;
+    this.lastFlashPos.set(e[12], e[13], e[14]);
+    this.sparkFlashIntensity = Math.min(1.8, this.sparkFlashIntensity + 0.35 + count * 0.12);
+  }
+
+  // Emit sparks directly from a breaking or falling hot ash piece in world space.
+  spawnFromAsh(worldPos, count = 2, _velocityHint = null) {
+    if (
+      this.disposed ||
+      !this.loaded ||
+      !this.particleSystem ||
+      this.heatFactor <= 0.05 ||
+      !worldPos ||
+      !Number.isFinite(worldPos.x) ||
+      !Number.isFinite(worldPos.y) ||
+      !Number.isFinite(worldPos.z)
+    ) {
+      return 0;
+    }
+    const n = Math.min(6, Math.max(1, Math.round(count)));
+    this.ashBurstMatrix.makeTranslation(worldPos.x, worldPos.y, worldPos.z);
+    // Compact radius scale (0.28) so sparks pop right out of the ash piece itself.
+    const s = 0.28;
+    const e = this.ashBurstMatrix.elements;
+    e[0] = s; e[5] = s; e[10] = s;
+    this.particleSystem.normalMatrix?.getNormalMatrix?.(this.ashBurstMatrix);
+    this.particleSystem.spawn(n, this.particleSystem.emissionState, this.ashBurstMatrix);
+    this.lastFlashPos.copy(worldPos);
+    this.sparkFlashIntensity = Math.min(2.2, this.sparkFlashIntensity + 0.55 + n * 0.18);
+    return n;
+  }
+
+  // Returns live flickering spark light position + intensity so ash catches spark glow.
+  getSparkLightState(targetPos = new THREE.Vector3()) {
+    const particles = this.particleSystem?.particles;
+    let sumX = 0;
+    let sumY = 0;
+    let sumZ = 0;
+    let weight = 0;
+    if (Array.isArray(particles) && particles.length > 0) {
+      for (const p of particles) {
+        const life = Math.max(p.life || 0.5, 1e-4);
+        const rem = Math.max(0, 1 - (p.age || 0) / life);
+        if (rem <= 0 || !p.position) continue;
+        sumX += p.position.x * rem;
+        sumY += p.position.y * rem;
+        sumZ += p.position.z * rem;
+        weight += rem;
+      }
+    }
+    const flash = this.sparkFlashIntensity;
+    if (weight > 1e-4) {
+      targetPos.set(sumX / weight, sumY / weight, sumZ / weight);
+      return {
+        position: targetPos,
+        intensity: Math.min(2.2, weight * 0.42 + flash),
+      };
+    }
+    targetPos.copy(this.lastFlashPos);
+    return { position: targetPos, intensity: flash };
   }
 
   update(deltaTime, wind) {
@@ -355,6 +433,8 @@ export class SparkSystem {
     }
 
     const dt = Math.min(deltaTime, 0.1);
+    this.sparkFlashIntensity *= Math.exp(-dt * 5.5);
+    if (this.sparkFlashIntensity < 0.005) this.sparkFlashIntensity = 0;
     this.wind.set(wind.x, wind.y ?? 0, wind.z);
     let rate = this.getEffectiveRate();
 
@@ -386,6 +466,7 @@ export class SparkSystem {
     this.heatFactor = 1;
     this.burnProgress = 0;
     this.tipOverride = null;
+    this.sparkFlashIntensity = 0;
     this.nextPhase();
     this.wait = this.nextWait();
     this.particleSystem?.restart();

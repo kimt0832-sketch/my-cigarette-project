@@ -3,7 +3,7 @@ import { SimplexNoise } from "three/addons/math/SimplexNoise.js";
 import { CONFIG } from "./config.js";
 
 const MAX_PARTICLES = 2000;
-const MAX_HEIGHT = 4.5;
+const MAX_HEIGHT = 7.8;
 const TEX_SIZE = 128;
 const EMBER_SURFACE_RADIUS = 0.37;
 const PROFILE_KEYS = [
@@ -114,7 +114,7 @@ function makeProfileState() {
   };
 }
 
-function makeThread(isCore, baseAngle, weight, radius, riseMult, scaleMult, opacityMult) {
+function makeThread(isCore, baseAngle, weight, radius, riseMult, scaleMult, opacityMult, lifeMult = 1.0) {
   return {
     isCore,
     baseAngle,
@@ -127,6 +127,8 @@ function makeThread(isCore, baseAngle, weight, radius, riseMult, scaleMult, opac
     riseMult,
     scaleMult,
     opacityMult,
+    lifeMult,
+    targetLifeMult: lifeMult,
     travelAccum: 0,
   };
 }
@@ -198,14 +200,14 @@ export class SmokeSystem {
     this.threadTimer = 0;
     this.activeThreadCount = 6;
     this.threads = [
-      makeThread(true, 0.5, 1.00, 0.04, 1.14, 1.04, 1.15),
-      makeThread(true, 2.6, 0.85, 0.10, 1.08, 0.96, 1.06),
-      makeThread(true, 4.7, 0.72, 0.14, 1.03, 0.90, 0.98),
-      makeThread(false, 0.30, 0.44, 0.23, 0.92, 0.78, 0.82),
-      makeThread(false, 1.56, 0.40, 0.26, 0.88, 0.74, 0.76),
-      makeThread(false, 2.81, 0.36, 0.29, 0.85, 0.70, 0.72),
-      makeThread(false, 4.07, 0.00, 0.32, 0.82, 0.67, 0.69),
-      makeThread(false, 5.33, 0.00, 0.34, 0.80, 0.64, 0.66),
+      makeThread(true, 0.5, 1.00, 0.04, 1.14, 1.04, 1.15, 1.55),
+      makeThread(true, 2.6, 0.85, 0.10, 1.08, 0.96, 1.06, 1.15),
+      makeThread(true, 4.7, 0.72, 0.14, 1.03, 0.90, 0.98, 1.35),
+      makeThread(false, 0.30, 0.44, 0.23, 0.92, 0.78, 0.82, 1.65),
+      makeThread(false, 1.56, 0.40, 0.26, 0.88, 0.74, 0.76, 1.05),
+      makeThread(false, 2.81, 0.36, 0.29, 0.85, 0.70, 0.72, 1.45),
+      makeThread(false, 4.07, 0.00, 0.32, 0.82, 0.67, 0.69, 1.10),
+      makeThread(false, 5.33, 0.00, 0.34, 0.80, 0.64, 0.66, 1.60),
     ];
 
     this.tipAxis = new THREE.Vector3(1, 0, 0);
@@ -455,30 +457,37 @@ export class SmokeSystem {
     this.activeThreadCount = count;
     this.threadTimer = 2.0 + this.threadRandom() * 3.4;
 
+    const longCoreIdx = Math.floor(this.threadRandom() * 3);
     for (let i = 0; i < 3; i++) {
       const th = this.threads[i];
       const rW = this.threadRandom();
       const rR = this.threadRandom();
       const rA = this.threadRandom();
+      const rL = this.threadRandom();
       th.targetWeight = 0.70 + rW * 0.35;
       th.targetRadius = 0.02 + rR * 0.13;
       th.targetAngle = th.baseAngle + (rA - 0.5) * 1.1;
+      th.targetLifeMult = i === longCoreIdx ? 1.45 + rL * 0.50 : 1.0 + rL * 0.28;
     }
 
     const outerActive = count - 3;
     const outerOffset = Math.floor(this.threadRandom() * 5);
+    const longOuterQuota = 1 + (this.threadRandom() < 0.45 ? 1 : 0);
     for (let k = 0; k < 5; k++) {
       const idx = 3 + ((outerOffset + k) % 5);
       const th = this.threads[idx];
       const rW = this.threadRandom();
       const rR = this.threadRandom();
       const rA = this.threadRandom();
+      const rL = this.threadRandom();
       if (k < outerActive) {
         th.targetWeight = 0.28 + rW * 0.30;
         th.targetRadius = 0.19 + rR * 0.17;
         th.targetAngle = th.baseAngle + (rA - 0.5) * 0.75;
+        th.targetLifeMult = k < longOuterQuota ? 1.50 + rL * 0.55 : 1.0 + rL * 0.25;
       } else {
         th.targetWeight = 0;
+        th.targetLifeMult = 1.0;
       }
     }
   }
@@ -493,6 +502,7 @@ export class SmokeSystem {
         th.weight += (th.targetWeight - th.weight) * k;
         th.radius += (th.targetRadius - th.radius) * k;
         th.angle += wrapAngleDelta(th.targetAngle - th.angle) * k;
+        th.lifeMult += (th.targetLifeMult - th.lifeMult) * k;
       }
       this.threadTimer -= step;
       dt -= step;
@@ -749,8 +759,9 @@ export class SmokeSystem {
     this.velocities[offset + 2] = Math.sin(angle) * fan + radDirZ * converge;
     this.ages[index] = -delay;
     this.lifetimes[index] =
-      (3.6 + this.random() * 2.8) *
-      THREE.MathUtils.clamp(1.22 - r * 0.45, 0.72, 1.25);
+      (3.8 + this.random() * 2.8) *
+      THREE.MathUtils.clamp(1.22 - r * 0.40, 0.78, 1.25) *
+      th.lifeMult;
     this.sizes[index] = Math.max(0.035, r * 0.22);
     this.opacities[index] = 0;
   }
@@ -1021,13 +1032,14 @@ export class SmokeSystem {
         0.65,
         1.38,
       );
+      const fadePow = this.lifetimes[i] > 7.0 ? 1.18 : 1.32;
       this.opacities[i] =
         this.baseOpacities[i] *
         0.135 *
         thin *
         this.windDilution *
         THREE.MathUtils.smoothstep(this.ages[i], 0, 0.25) *
-        (1 - progress) ** 1.35;
+        (1 - progress) ** fadePow;
       this.erodeFactors[i] = THREE.MathUtils.clamp(
         0.06 + split * 0.22 + progress ** 1.15 * 0.46,
         0.04,
