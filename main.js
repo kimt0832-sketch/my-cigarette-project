@@ -83,7 +83,7 @@ const params = {
     glowIntensity: CONFIG.glowIntensity,
     smokeDensity: CONFIG.smokeDensity,
     windStrength: CONFIG.windStrength,
-    burnSpeed: CONFIG.burnSpeed ?? 1.0,
+    burnSpeed: 0.50,
     enableMovement: true,
     resetCigarette: () => {
         if (typeof cig.resetCigarette === 'function') {
@@ -101,6 +101,10 @@ const params = {
     }
 };
 
+if (typeof cig.setBurnSpeed === 'function') {
+    cig.setBurnSpeed(params.burnSpeed);
+}
+
 gui.add(params, 'glowIntensity', 0, 5, 0.1)
    .name('Độ sáng Than')
    .onChange(val => setGlowIntensity(cig, val));
@@ -113,7 +117,7 @@ gui.add(params, 'windStrength', 0, 2, 0.05)
    .name('Sức gió')
    .onChange(val => smokeSystem.setWindStrength(val));
 
-gui.add(params, 'burnSpeed', 0, 5, 0.1)
+gui.add(params, 'burnSpeed', 0.01, 1.50, 0.01)
    .name('Burn Speed (Tốc độ cháy)')
    .onChange(val => {
        if (typeof cig.setBurnSpeed === 'function') {

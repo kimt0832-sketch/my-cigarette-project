@@ -288,15 +288,11 @@ export function createCigarette() {
   const state = {
     glow: 1.0,
     t: Math.random() * 100,
-    isLiveBurning: true, 
+    isLiveBurning: true,
     burnProgress: 0.0,
-    burnSpeed: 0.02,     
+    burnSpeed: 0.01, // Mặc định 0.01 (tương đương 100 giây cháy hết điếu ở mức 1x)
     lastAshEmitProgress: 0.0,
   };
-
-  Object.defineProperty(group, 'burnProgress', {
-    get: () => state.burnProgress,
-  });
 
   group.onAshFall = null;
 
@@ -337,7 +333,9 @@ export function createCigarette() {
   };
 
   group.setBurnSpeed = (value) => {
-    state.burnSpeed = clamp(Number(value) || 0, 0, 0.25);
+    // Quy đổi: mức 1 trên thanh trượt = 0.01/giây (100s hết điếu), mức 5 = 0.05/giây (20s hết điếu)
+    const speedMultiplier = clamp(Number(value) || 0, 0, 20);
+    state.burnSpeed = speedMultiplier * 0.01;
   };
 
   group.resetCigarette = () => {
