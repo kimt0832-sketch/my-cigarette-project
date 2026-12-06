@@ -5,16 +5,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Mô phỏng Điếu Thuốc 3D</title>
     <link rel="stylesheet" href="style.css">
-    <!-- Import Importmap cho Three.js, OrbitControls và lil-gui -->
+    
     <script type="importmap">
-      {
-        "imports": {
-          "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
-          "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
-          "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.19/+esm"
-        }
-      }
-    </script>
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+      "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.19/+esm",
+      "three.quarks": "https://esm.sh/three.quarks@0.17.1?external=three",
+      "quarks.core": "https://esm.sh/quarks.core@0.17.1"
+    }
+  }
+</script>
 </head>
 <body>
     <div id="canvas-container"></div>

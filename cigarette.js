@@ -214,10 +214,15 @@ export function createCigarette() {
   group.name = 'Cigarette';
 
   const body = new THREE.Group();
-  body.rotation.z = -Math.PI / 2; 
+  body.rotation.z = -Math.PI / 2;
   group.add(body);
 
-  // 1. THAN HỒNG 
+  // Cụm đầu cháy (gồm Than hồng + Viền cháy xém) để dễ dàng tịnh tiến dọc trục Y của body
+  const tipCluster = new THREE.Group();
+  tipCluster.name = 'TipCluster';
+  body.add(tipCluster);
+
+  // 1. THAN HỒNG
   const emberTex = toTexture(makeEmberTexture());
   const emberMat = new THREE.MeshStandardMaterial({
     map: emberTex,
@@ -231,7 +236,7 @@ export function createCigarette() {
   const emberCap = new THREE.Mesh(buildEmberCap(R * 0.98), emberMat);
   emberCap.position.y = 0;
   emberCap.name = 'EmberCap';
-  body.add(emberCap);
+  tipCluster.add(emberCap);
 
   const emberSideLength = 0.25;
   const emberSide = new THREE.Mesh(
@@ -240,7 +245,7 @@ export function createCigarette() {
   );
   emberSide.position.y = -emberSideLength / 2;
   emberSide.name = 'EmberSide';
-  body.add(emberSide);
+  tipCluster.add(emberSide);
 
   // 2. VÒNG GIẤY CHÁY XÉM GỒ GHỀ (Burn Ring)
   const ringLength = 0.35;
@@ -248,7 +253,7 @@ export function createCigarette() {
   const pos = ringGeo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const ny = (y + ringLength / 2) / ringLength; 
+    const ny = (y + ringLength / 2) / ringLength;
     if (ny > 0.4) {
       const n = fbm3(x * 12, y * 12, z * 12, 3);
       const shrink = n * 0.22 * ((ny - 0.4) / 0.6);
@@ -263,28 +268,32 @@ export function createCigarette() {
   const ringMat = new THREE.MeshStandardMaterial({
     map: toTexture(makeBurnRingTexture()),
     roughness: 0.9,
-    side: THREE.DoubleSide
+    side: THREE.DoubleSide,
   });
   const ring = new THREE.Mesh(ringGeo, ringMat);
   ring.position.y = 0.05 - ringLength / 2;
   ring.name = 'BurnRing';
-  body.add(ring);
+  tipCluster.add(ring);
 
   // 3. THÂN GIẤY TRẮNG
-  const paperTop = ring.position.y - ringLength / 2;
-  const paperLen = C.rodEnd - (-paperTop);
+  const initialPaperTop = ring.position.y - ringLength / 2; // = -0.3
+  const initialPaperLen = C.rodEnd - (-initialPaperTop);      // = 5.4
   const paperTex = toTexture(makePaperTexture());
   const paper = new THREE.Mesh(
-    new THREE.CylinderGeometry(R, R, paperLen, 40, 1, true),
+    new THREE.CylinderGeometry(R, R, initialPaperLen, 40, 1, true),
     new THREE.MeshStandardMaterial({
-      map: paperTex, bumpMap: paperTex, bumpScale: 0.3, roughness: 0.9, metalness: 0
+      map: paperTex,
+      bumpMap: paperTex,
+      bumpScale: 0.3,
+      roughness: 0.9,
+      metalness: 0,
     })
   );
-  paper.position.y = paperTop - paperLen / 2;
+  paper.position.y = initialPaperTop - initialPaperLen / 2;
   paper.name = 'Paper';
   body.add(paper);
 
-  // 4. ĐẦU LỌC 
+  // 4. ĐẦU LỌC
   const filterTop = -C.rodEnd;
   const filterCap = new THREE.MeshStandardMaterial({ map: toTexture(makeFilterEndTexture()), roughness: 1 });
   const filterSide = new THREE.MeshStandardMaterial({ map: toTexture(makeFilterTexture()), roughness: 0.6 });
@@ -304,7 +313,7 @@ export function createCigarette() {
   band.name = 'FilterBand';
   body.add(band);
 
-  // 5. ÁNH SÁNG & QUẦNG SÁNG 
+  // 5. ÁNH SÁNG & QUẦNG SÁNG
   const light = new THREE.PointLight(0xff4500, 3, 5, 2);
   light.position.set(0.2, 0.1, 0);
   light.name = 'EmberLight';
@@ -323,25 +332,111 @@ export function createCigarette() {
   glow.name = 'EmberGlow';
   group.add(glow);
 
-  const state = { glow: 1, t: Math.random() * 100 };
+  // Trạng thái vòng đời điếu thuốc & hiệu ứng cháy
+  const maxBurnTravel = initialPaperLen; // Cháy tới sát đầu lọc (x = -5.4)
+  const state = {
+    glow: 1,
+    t: Math.random() * 100,
+    burnProgress: 0.0, // 0.0 (mới châm) -> 1.0 (cháy rụi tới sát đầu lọc)
+    burnSpeed: 0.02,   // Tốc độ cháy mặc định (mỗi giây tiến thêm 2% chiều dài)
+    coolDown: 1.0,     // Hệ số tắt dần ánh sáng khi cháy hết (1.0 -> 0.0)
+  };
+
+  // Bảng màu chuyển nhiệt từ tro nguội -> than đỏ cam -> than rực vàng trắng
+  const coldAshColor = new THREE.Color(0x4a4744);
+  const activeBaseColor = new THREE.Color(0xffffff);
   const warm = new THREE.Color(1.0, 0.35, 0.05);
   const hot = new THREE.Color(1.0, 0.65, 0.2);
+  const whiteHot = new THREE.Color(1.0, 0.85, 0.45);
   const tmp = new THREE.Color();
 
+  // API 1: Điều chỉnh độ rực than hồng từ slider
   group.setGlowIntensity = (value) => {
     state.glow = clamp(Number(value) || 0, 0, 3);
   };
 
+  // API 2: Điều chỉnh tốc độ cháy từ slider
+  group.setBurnSpeed = (value) => {
+    state.burnSpeed = clamp(Number(value) || 0, 0, 1);
+  };
+
+  // API 3: Châm điếu mới (reset toàn bộ tiến độ cháy)
+  group.resetCigarette = () => {
+    state.burnProgress = 0.0;
+    state.coolDown = 1.0;
+    state.t = Math.random() * 100;
+    emberMat.color.copy(activeBaseColor);
+    emberMat.roughness = 0.9;
+    paper.visible = true;
+    group.update(0);
+  };
+
+  // API 4: Trả về tọa độ thế giới chính xác của đầu lửa đang lùi dần cho khói (TV2) bám theo
+  group.getTipWorldPosition = (targetVector = new THREE.Vector3()) => {
+    group.updateWorldMatrix(true, false);
+    const tipOffsetX = -state.burnProgress * maxBurnTravel;
+    targetVector.set(tipOffsetX, 0, 0);
+    return group.localToWorld(targetVector);
+  };
+
+  // Expose burnProgress để TV3 có thể đọc trực tiếp nếu cần
+  Object.defineProperty(group, 'burnProgress', {
+    get: () => state.burnProgress,
+  });
+
   group.update = (dt = 1 / 60) => {
-    state.t += dt;
+    // 1. Cập nhật tiến độ cháy hao hụt
+    if (state.burnProgress < 1.0) {
+      state.burnProgress = clamp(state.burnProgress + state.burnSpeed * dt, 0.0, 1.0);
+    }
+
+    // 2. Xử lý khi cháy hết (burnProgress >= 1.0): tắt dần ánh sáng & chuyển đầu sang tro nguội
+    const isBurnedOut = state.burnProgress >= 1.0;
+    if (isBurnedOut) {
+      state.coolDown = Math.max(0, state.coolDown - dt * 0.8);
+    } else {
+      state.coolDown = 1.0;
+    }
+
+    // 3. Thu ngắn phần thân giấy trắng & tịnh tiến cụm Than hồng + Viền cháy + Đèn + Glow
+    const burnOffset = state.burnProgress * maxBurnTravel;
+    const remainingPaperLen = Math.max(0.001, initialPaperLen * (1.0 - state.burnProgress));
+
+    paper.visible = remainingPaperLen > 0.005;
+    paper.scale.y = remainingPaperLen / initialPaperLen;
+    paper.position.y = filterTop + remainingPaperLen / 2;
+
+    // Trong hệ tọa độ cục bộ của `body` (đã xoay -90 độ quanh Z), trục -Y chính là trục -X của `group`
+    tipCluster.position.y = -burnOffset;
+    light.position.set(0.2 - burnOffset, 0.1, 0);
+    glow.position.set(0.05 - burnOffset, 0, 0);
+
+    // 4. Nâng cấp hiệu ứng nhấp nháy & nhiệt màu theo tốc độ cháy
+    const speedFactor = clamp(state.burnSpeed / 0.1, 0, 2.5); // Tốc độ cháy cao -> nhấp nháy nhanh & rực hơn
+    const flickerRate = 1.0 + speedFactor * 1.4;
+    state.t += dt * flickerRate;
     const t = state.t;
 
     const slow = fbm3(t * 1.2, 0.5, 0, 2);
     const fast = noise3(t * 8.0, 3.3, 0);
     const f = 0.65 + 0.4 * slow + 0.15 * (fast - 0.5) + 0.1 * Math.sin(t * 2.0);
-    const k = state.glow * f;
 
-    tmp.copy(warm).lerp(hot, clamp((f - 0.6) / 0.6, 0, 1));
+    const heatBoost = 1.0 + speedFactor * 0.35;
+    const effectiveGlow = state.glow * state.coolDown;
+    const k = effectiveGlow * f * heatBoost;
+
+    // Chuyển màu nhiệt từ cam -> vàng rực -> trắng vàng khi tốc độ cháy tăng
+    const heatMix = clamp(((f - 0.6) / 0.6) + speedFactor * 0.25, 0, 1);
+    if (heatMix < 0.7) {
+      tmp.copy(warm).lerp(hot, heatMix / 0.7);
+    } else {
+      tmp.copy(hot).lerp(whiteHot, (heatMix - 0.7) / 0.3);
+    }
+
+    // Chuyển bề mặt đầu than sang màu tro xám nguội khi tắt lửa
+    emberMat.color.copy(coldAshColor).lerp(activeBaseColor, state.coolDown);
+    emberMat.roughness = lerp(1.0, 0.9, state.coolDown);
+
     emberMat.emissive.copy(tmp);
     emberMat.emissiveIntensity = 1.6 * k;
 
@@ -349,7 +444,12 @@ export function createCigarette() {
     light.intensity = 2.5 * k;
 
     glow.material.opacity = clamp(0.5 * k, 0, 1);
-    glow.scale.setScalar(1.4 * (0.8 + 0.2 * f) * (0.5 + 0.5 * Math.min(state.glow, 1.5)));
+    glow.scale.setScalar(
+      1.4 *
+        (0.8 + 0.2 * f) *
+        (0.5 + 0.5 * Math.min(effectiveGlow * heatBoost, 1.5)) *
+        (state.coolDown > 0 ? 1 : 0)
+    );
   };
 
   group.update(0);
@@ -358,4 +458,16 @@ export function createCigarette() {
 
 export function setGlowIntensity(cigarette, value) {
   cigarette.setGlowIntensity(value);
+}
+
+export function setBurnSpeed(cigarette, value) {
+  cigarette.setBurnSpeed(value);
+}
+
+export function resetCigarette(cigarette) {
+  cigarette.resetCigarette();
+}
+
+export function getTipWorldPosition(cigarette, targetVector) {
+  return cigarette.getTipWorldPosition(targetVector);
 }
