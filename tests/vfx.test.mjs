@@ -261,6 +261,9 @@ for (let i = 0; i < a.activeLimit; i++) {
   if (!a.dormant[i] && a.lifetimes[i] > maxSmokeLife) maxSmokeLife = a.lifetimes[i];
 }
 assert.ok(maxSmokeLife >= 6.5 && maxSmokeLife <= 15.0, `Medium-long smoke ribbon particles must land in [6.5, 15.0]s (got ${maxSmokeLife})`);
+const lowThreads = a.threads.filter(th => th.isLowSpread);
+assert.equal(lowThreads.length, 4, 'SmokeSystem must include 4 lower outward-spreading threads');
+assert.ok(lowThreads.every(th => th.riseMult < 0.6 && th.lifeMult < 0.8), 'Lower skirt threads must stay lower and shorter-lived than main plume');
 for (const key of ['splitStart', 'splitSpan', 'turbPeak', 'radius', 'density', 'riseSpeed', 'opacity', 'spacing']) {
   assert.ok(Math.abs(a.profileCurrent[key] - b.profileCurrent[key]) < 1e-8, `Profile ${key} must match across frame rates`);
 }

@@ -3,7 +3,7 @@ import { SimplexNoise } from "three/addons/math/SimplexNoise.js";
 import { CONFIG } from "./config.js";
 
 const MAX_PARTICLES = 2000;
-const MAX_HEIGHT = 7.8;
+const MAX_HEIGHT = 6.6;
 const TEX_SIZE = 128;
 const EMBER_SURFACE_RADIUS = 0.37;
 const PROFILE_KEYS = [
@@ -114,9 +114,20 @@ function makeProfileState() {
   };
 }
 
-function makeThread(isCore, baseAngle, weight, radius, riseMult, scaleMult, opacityMult, lifeMult = 1.0) {
+function makeThread(
+  isCore,
+  baseAngle,
+  weight,
+  radius,
+  riseMult,
+  scaleMult,
+  opacityMult,
+  lifeMult = 1.0,
+  isLowSpread = false,
+) {
   return {
     isCore,
+    isLowSpread,
     baseAngle,
     weight,
     targetWeight: weight,
@@ -200,14 +211,19 @@ export class SmokeSystem {
     this.threadTimer = 0;
     this.activeThreadCount = 6;
     this.threads = [
-      makeThread(true, 0.5, 1.00, 0.04, 1.14, 1.04, 1.15, 1.55),
-      makeThread(true, 2.6, 0.85, 0.10, 1.08, 0.96, 1.06, 1.15),
-      makeThread(true, 4.7, 0.72, 0.14, 1.03, 0.90, 0.98, 1.35),
+      makeThread(true, 0.5, 1.15, 0.04, 1.14, 1.04, 1.15, 1.55),
+      makeThread(true, 2.6, 0.98, 0.10, 1.08, 0.96, 1.06, 1.15),
+      makeThread(true, 4.7, 0.84, 0.14, 1.03, 0.90, 0.98, 1.35),
       makeThread(false, 0.30, 0.44, 0.23, 0.92, 0.78, 0.82, 1.65),
       makeThread(false, 1.56, 0.40, 0.26, 0.88, 0.74, 0.76, 1.05),
       makeThread(false, 2.81, 0.36, 0.29, 0.85, 0.70, 0.72, 1.45),
       makeThread(false, 4.07, 0.00, 0.32, 0.82, 0.67, 0.69, 1.10),
       makeThread(false, 5.33, 0.00, 0.34, 0.80, 0.64, 0.66, 1.60),
+      // 4 lower outward-spreading threads fanning from the center underneath the main plume.
+      makeThread(false, 0.78, 0.20, 0.20, 0.52, 0.82, 0.62, 0.64, true),
+      makeThread(false, 2.35, 0.18, 0.21, 0.48, 0.78, 0.58, 0.58, true),
+      makeThread(false, 3.92, 0.17, 0.22, 0.46, 0.76, 0.56, 0.62, true),
+      makeThread(false, 5.50, 0.16, 0.20, 0.50, 0.80, 0.60, 0.56, true),
     ];
 
     this.tipAxis = new THREE.Vector3(1, 0, 0);
@@ -464,7 +480,7 @@ export class SmokeSystem {
       const rR = this.threadRandom();
       const rA = this.threadRandom();
       const rL = this.threadRandom();
-      th.targetWeight = 0.70 + rW * 0.35;
+      th.targetWeight = 0.92 + rW * 0.38;
       th.targetRadius = 0.02 + rR * 0.13;
       th.targetAngle = th.baseAngle + (rA - 0.5) * 1.1;
       th.targetLifeMult = i === longCoreIdx ? 1.45 + rL * 0.50 : 1.0 + rL * 0.28;
@@ -488,6 +504,27 @@ export class SmokeSystem {
       } else {
         th.targetWeight = 0;
         th.targetLifeMult = 1.0;
+      }
+    }
+
+    // Lower outward-fanning skirt threads: 3-4 active per cycle, spawning near center with lower height.
+    const lowCount = this.threads.length - 8;
+    const lowActive = Math.min(lowCount, 3 + (this.threadRandom() < 0.5 ? 1 : 0));
+    const lowOffset = Math.floor(this.threadRandom() * lowCount);
+    for (let k = 0; k < lowCount; k++) {
+      const th = this.threads[8 + ((lowOffset + k) % lowCount)];
+      const rW = this.threadRandom();
+      const rR = this.threadRandom();
+      const rA = this.threadRandom();
+      const rL = this.threadRandom();
+      if (k < lowActive) {
+        th.targetWeight = 0.14 + rW * 0.12;
+        th.targetRadius = 0.19 + rR * 0.05;
+        th.targetAngle = th.baseAngle + (rA - 0.5) * 0.9;
+        th.targetLifeMult = 0.50 + rL * 0.24;
+      } else {
+        th.targetWeight = 0;
+        th.targetLifeMult = 0.55;
       }
     }
   }
@@ -739,7 +776,7 @@ export class SmokeSystem {
     this.erodeFactors[index] = 0.06;
 
     const s = this.profileCurrent.spacing;
-    const oy = s * 0.22 * u;
+    const oy = s * 0.22 * u - (th.isLowSpread ? 0.04 + 0.03 * u : 0);
 
     this.positions[offset] = baseX;
     this.positions[offset + 1] = baseY + oy;
@@ -750,13 +787,19 @@ export class SmokeSystem {
 
     const angle = u * Math.PI * 2;
     const fan = (0.012 + (1 - Math.min(1, splitStart * 2.5)) * 0.028) * (0.5 + r);
-    const converge = rNorm > 0.30 ? -0.04 * rNorm : 0;
+    const radialFlow = th.isLowSpread
+      ? 0.22 + 0.18 * (0.4 + 0.6 * u)
+      : rNorm > 0.30
+        ? -0.04 * rNorm
+        : 0;
     const radDirX = this.tipUp.x * sinAz + this.tipSide.x * cosAz;
     const radDirY = this.tipUp.y * sinAz + this.tipSide.y * cosAz;
     const radDirZ = this.tipUp.z * sinAz + this.tipSide.z * cosAz;
-    this.velocities[offset] = Math.cos(angle) * fan + radDirX * converge;
-    this.velocities[offset + 1] = 0.32 + 0.42 * rise + radDirY * converge;
-    this.velocities[offset + 2] = Math.sin(angle) * fan + radDirZ * converge;
+    const lowOutX = th.isLowSpread ? Math.cos(th.angle) * (0.28 + 0.22 * u) : 0;
+    const lowOutZ = th.isLowSpread ? Math.sin(th.angle) * (0.28 + 0.22 * u) : 0;
+    this.velocities[offset] = Math.cos(angle) * fan + radDirX * radialFlow + lowOutX;
+    this.velocities[offset + 1] = (th.isLowSpread ? 0.14 + 0.24 * rise : 0.27 + 0.36 * rise) + radDirY * radialFlow * (th.isLowSpread ? 0.25 : 1);
+    this.velocities[offset + 2] = Math.sin(angle) * fan + radDirZ * radialFlow + lowOutZ;
     this.ages[index] = -delay;
     this.lifetimes[index] =
       (3.8 + this.random() * 2.8) *
@@ -873,8 +916,10 @@ export class SmokeSystem {
       const x = this.positions[offset];
       const y = this.positions[offset + 1];
       const z = this.positions[offset + 2];
+      const th = this.threads[this.threadIds[i]] ?? this.threads[0];
+      const maxH = th.isLowSpread ? 3.2 : MAX_HEIGHT;
       const progress = this.ages[i] / this.lifetimes[i];
-      if (progress >= 1 || y - this.spawnHeights[i] >= MAX_HEIGHT) {
+      if (progress >= 1 || y - this.spawnHeights[i] >= maxH) {
         if (i < targetCount) {
           const threadId = this.selectThreadForSlot(i);
           const th = this.threads[threadId];
@@ -933,20 +978,23 @@ export class SmokeSystem {
       const spreadZ =
         this.noise.noise(this.seeds[i] * 8 + 31 + thPhase, phase - 9) * spreadScale +
         Math.sin(lobeAngle) * lobeMag;
+      const lowFanMag = th.isLowSpread ? (0.34 + 0.26 * (1 - progress)) * (0.55 + 0.45 * split) : 0;
+      const lowFanX = th.isLowSpread ? Math.cos(th.angle) * lowFanMag : 0;
+      const lowFanZ = th.isLowSpread ? Math.sin(th.angle) * lowFanMag : 0;
       const targetX =
-        this.windDirection.x * this.windStrength + curlX * turbulence + spreadX;
+        this.windDirection.x * this.windStrength + curlX * turbulence + spreadX + lowFanX;
       const thermal =
         this.riseSpeeds[i] * (1.06 - 0.52 * (progress ** 0.65) - 0.18 * split);
       const vertWave =
         this.noise.noise(this.seeds[i] * 6.3 + 11, phase * 1.35) *
         (0.13 + split * 0.16);
       const targetY = THREE.MathUtils.clamp(
-        0.58 * thermal + vertWave + curlY * turbulence * 0.48,
-        0.09,
-        1.38,
+        (th.isLowSpread ? 0.34 : 0.49) * thermal + vertWave * (th.isLowSpread ? 0.6 : 0.85) + curlY * turbulence * 0.48,
+        th.isLowSpread ? 0.04 : 0.08,
+        th.isLowSpread ? 0.62 : 1.17,
       );
       const targetZ =
-        this.windDirection.y * this.windStrength + curlZ * turbulence + spreadZ;
+        this.windDirection.y * this.windStrength + curlZ * turbulence + spreadZ + lowFanZ;
       this.velocities[offset] += (targetX - this.velocities[offset]) * response;
       this.velocities[offset + 1] +=
         (targetY - this.velocities[offset + 1]) * response;

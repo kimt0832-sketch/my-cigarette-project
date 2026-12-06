@@ -4,10 +4,10 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { DragControls } from 'three/addons/controls/DragControls.js';
 import { GUI } from 'lil-gui';
 
-import { CIGARETTE, createCigarette, setGlowIntensity } from './cigarette.js?v=gh-pages4';
-import { SmokeSystem } from './smoke.js?v=gh-pages4';
-import { SparkSystem } from './sparks.js?v=gh-pages4';
-import { AshSystem } from './ash.js?v=gh-pages4';
+import { CIGARETTE, createCigarette, setGlowIntensity } from './cigarette.js?v=gh-pages6';
+import { SmokeSystem } from './smoke.js?v=gh-pages6';
+import { SparkSystem } from './sparks.js?v=gh-pages6';
+import { AshSystem } from './ash.js?v=gh-pages6';
 import { CONFIG } from './config.js';
 
 const STORAGE_KEY = 'smoke-settings-v1';
