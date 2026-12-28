@@ -4,14 +4,43 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { DragControls } from 'three/addons/controls/DragControls.js';
 import { GUI } from 'lil-gui';
 
-import { CIGARETTE, createCigarette, setGlowIntensity } from './cigarette.js?v=gh-pages11';
-import { SmokeSystem } from './smoke.js?v=gh-pages11';
-import { SparkSystem } from './sparks.js?v=gh-pages11';
-import { AshSystem } from './ash.js?v=gh-pages11';
-import { IGNITION_STATE, MatchLighterSystem } from './match.js?v=gh-pages11';
+import { CIGARETTE, createCigarette, setGlowIntensity } from './cigarette.js?v=gh-pages12';
+import { SmokeSystem } from './smoke.js?v=gh-pages12';
+import { SparkSystem } from './sparks.js?v=gh-pages12';
+import { AshSystem } from './ash.js?v=gh-pages12';
+import { IGNITION_STATE, MatchLighterSystem } from './match.js?v=gh-pages12';
 import { CONFIG } from './config.js';
 
 const STORAGE_KEY = 'smoke-settings-v1';
+const DEFAULT_BURN_SPEED = 0.50;
+
+function clampBurnSpeed(val) {
+    return typeof val === 'number' && Number.isFinite(val)
+        ? Math.round(THREE.MathUtils.clamp(val, 0, 1.5) * 100) / 100
+        : DEFAULT_BURN_SPEED;
+}
+
+function readHashPreset() {
+    try {
+        const hash = window.location.hash || '';
+        const match = hash.match(/(?:^|[#&])s=([A-Za-z0-9_-]+)/);
+        if (!match) return null;
+        const b64 = match[1].replace(/-/g, '+').replace(/_/g, '/');
+        const json = decodeURIComponent(escape(atob(b64)));
+        const parsed = JSON.parse(json);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+function encodeHashPreset(obj) {
+    const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(obj))))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+    return `#s=${b64}`;
+}
 
 const SETTINGS_SCHEMA = {
     glowIntensity: { min: 0, max: 5, integer: false },
@@ -64,6 +93,9 @@ function normalizeSettings(raw, fallback) {
     return out;
 }
 
+let repoDefaultSettings = normalizeSettings(CONFIG, CONFIG);
+let initialBurnSpeed = DEFAULT_BURN_SPEED;
+
 async function loadSavedSettings() {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 2000);
@@ -76,6 +108,7 @@ async function loadSavedSettings() {
         if (response.ok) {
             const data = await response.json();
             loaded = normalizeSettings(data, CONFIG);
+            repoDefaultSettings = { ...loaded };
             Object.assign(CONFIG, loaded, { smokeDensity: loaded.smokeDensityMax });
         }
     } catch (error) {
@@ -86,12 +119,26 @@ async function loadSavedSettings() {
     try {
         const localRaw = window.localStorage?.getItem(STORAGE_KEY);
         if (localRaw) {
-            const localNorm = normalizeSettings(JSON.parse(localRaw), CONFIG);
+            const parsed = JSON.parse(localRaw);
+            const localNorm = normalizeSettings(parsed, CONFIG);
             Object.assign(CONFIG, localNorm, { smokeDensity: localNorm.smokeDensityMax });
+            if (typeof parsed?.burnSpeed === 'number') {
+                initialBurnSpeed = clampBurnSpeed(parsed.burnSpeed);
+            }
             loaded = localNorm;
         }
     } catch (error) {
         console.warn('Không đọc được cài đặt từ localStorage:', error);
+    }
+    // URL hash preset (#s=...) overrides localStorage so shared preset links open with exact settings!
+    const hashPreset = readHashPreset();
+    if (hashPreset) {
+        const hashNorm = normalizeSettings(hashPreset, CONFIG);
+        Object.assign(CONFIG, hashNorm, { smokeDensity: hashNorm.smokeDensityMax });
+        if (typeof hashPreset.burnSpeed === 'number') {
+            initialBurnSpeed = clampBurnSpeed(hashPreset.burnSpeed);
+        }
+        loaded = hashNorm;
     }
     return loaded;
 }
@@ -406,7 +453,7 @@ function addRangeRow(folder, label, obj, minKey, maxKey, lo, hi, step, onChange)
     return [minCtrl, maxCtrl];
 }
 
-const burnState = { burnSpeed: 0.50 };
+const burnState = { burnSpeed: initialBurnSpeed };
 let wasLit = false;
 
 const cigFolder = gui.addFolder('Điếu thuốc');
@@ -602,7 +649,33 @@ function downloadSettingsJson(snapshot) {
 
 let isSaving = false;
 let resetLabelTimer = null;
+let copyLabelTimer = null;
+let autoSaveTimer = null;
 let saveController = null;
+let copyLinkController = null;
+
+function persistLocalSettings(immediate = false) {
+    const writeNow = () => {
+        autoSaveTimer = null;
+        try {
+            const payload = {
+                ...normalizeSettings(params, repoDefaultSettings),
+                burnSpeed: clampBurnSpeed(burnState.burnSpeed),
+            };
+            window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(payload));
+        } catch {
+            // Ignore private-mode storage restrictions.
+        }
+    };
+    if (immediate) {
+        clearTimeout(autoSaveTimer);
+        writeNow();
+        return;
+    }
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(writeNow, 120);
+}
+
 const presetActions = {
     async saveJson() {
         if (isSaving || !saveController) return;
@@ -611,11 +684,7 @@ const presetActions = {
         saveController.disable(true);
         saveController.name('Đang lưu...');
         const canonical = applySettings(params);
-        try {
-            window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(canonical));
-        } catch {
-            // Ignore private-mode storage restrictions.
-        }
+        persistLocalSettings(true);
         const isStaticPages = /(^|\.)github\.io$/i.test(window.location.hostname);
         if (isStaticPages) {
             downloadSettingsJson(canonical);
@@ -655,9 +724,64 @@ const presetActions = {
             isSaving = false;
             saveController.disable(false);
         }
-    }
+    },
+    async copyPresetLink() {
+        if (!copyLinkController) return;
+        clearTimeout(copyLabelTimer);
+        const payload = {
+            ...applySettings(params),
+            burnSpeed: clampBurnSpeed(burnState.burnSpeed),
+        };
+        persistLocalSettings(true);
+        const hash = encodeHashPreset(payload);
+        const baseUrl = window.location.href.split('#')[0];
+        const shareUrl = `${baseUrl}${hash}`;
+        try {
+            window.history?.replaceState(null, '', shareUrl);
+        } catch {
+            // Ignore history restrictions.
+        }
+        try {
+            await navigator.clipboard?.writeText(shareUrl);
+            copyLinkController.name('Đã copy link cấu hình ✓');
+        } catch {
+            copyLinkController.name('Đã gắn cấu hình vào URL ✓');
+        }
+        copyLabelTimer = setTimeout(() => copyLinkController.name('Copy link cấu hình'), 2400);
+    },
+    resetDefaults() {
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = null;
+        try {
+            window.localStorage?.removeItem(STORAGE_KEY);
+        } catch {
+            // Ignore private-mode storage restrictions.
+        }
+        if (window.location.hash.includes('s=')) {
+            try {
+                window.history?.replaceState(null, '', window.location.href.split('#')[0]);
+            } catch {
+                // Ignore history restrictions.
+            }
+        }
+        burnState.burnSpeed = DEFAULT_BURN_SPEED;
+        if (matchSystem.getSnapshot().isLit) {
+            cigaretteGroup.setBurnSpeed?.(burnState.burnSpeed);
+            ashSystem.setBurnSpeed(burnState.burnSpeed);
+        }
+        applySettings(repoDefaultSettings);
+    },
 };
 saveController = gui.add(presetActions, 'saveJson').name('Lưu JSON');
+copyLinkController = gui.add(presetActions, 'copyPresetLink').name('Copy link cấu hình');
+gui.add(presetActions, 'resetDefaults').name('Khôi phục mặc định');
+
+// Tự động lưu mọi thay đổi thanh trượt/checkbox vào localStorage (bỏ qua các nút hành động).
+gui.onChange((ev) => {
+    if (ev.object === params || ev.object === burnState) {
+        persistLocalSettings(false);
+    }
+});
 applySettings(params);
 
 // Khởi động ở trạng thái CHƯA CHÂM (UNLIT): điếu thuốc nguyên vẹn, không khói/tia lửa/tro cháy
@@ -835,6 +959,7 @@ function animate(timestamp) {
 animate();
 
 window.addEventListener('pagehide', event => {
+    if (autoSaveTimer) persistLocalSettings(true);
     if (event.persisted) return;
     renderer.domElement.removeEventListener('pointerdown', onMatchPointerDown, { capture: true });
     window.removeEventListener('pointermove', onMatchPointerMove);
