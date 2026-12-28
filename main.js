@@ -4,10 +4,11 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { DragControls } from 'three/addons/controls/DragControls.js';
 import { GUI } from 'lil-gui';
 
-import { CIGARETTE, createCigarette, setGlowIntensity } from './cigarette.js?v=gh-pages6';
-import { SmokeSystem } from './smoke.js?v=gh-pages6';
-import { SparkSystem } from './sparks.js?v=gh-pages6';
-import { AshSystem } from './ash.js?v=gh-pages6';
+import { CIGARETTE, createCigarette, setGlowIntensity } from './cigarette.js?v=gh-pages11';
+import { SmokeSystem } from './smoke.js?v=gh-pages11';
+import { SparkSystem } from './sparks.js?v=gh-pages11';
+import { AshSystem } from './ash.js?v=gh-pages11';
+import { IGNITION_STATE, MatchLighterSystem } from './match.js?v=gh-pages11';
 import { CONFIG } from './config.js';
 
 const STORAGE_KEY = 'smoke-settings-v1';
@@ -110,10 +111,14 @@ const camera = new THREE.PerspectiveCamera(
 );
 camera.position.set(9.75, 5.85, 15.6);
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+const maxPixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+let currentPixelRatio = maxPixelRatio;
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.shadowMap.enabled = true;
+renderer.setPixelRatio(currentPixelRatio);
+renderer.shadowMap.enabled = false;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
 container.appendChild(renderer.domElement);
 
 // ÁNH SÁNG ĐƠN GIẢN (TĂNG SÁNG & ĐÁNH ĐÈN RÕ ĐIẾU THUỐC + TÀN)
@@ -132,7 +137,7 @@ const rimLight = new THREE.DirectionalLight(0xffffff, 0.85);
 rimLight.position.set(-4, 7, -9);
 scene.add(rimLight);
 
-const ashSparkLight = new THREE.PointLight(0xff6818, 0, 4.2, 2);
+const ashSparkLight = new THREE.PointLight(0xff7220, 0, 6.2, 1.8);
 scene.add(ashSparkLight);
 
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -159,6 +164,7 @@ const sparkSystem = new SparkSystem(scene, emberEmitter, {
     radius: 0.44,
     ashSpan: true,
 });
+const matchSystem = new MatchLighterSystem(scene);
 // Smoothly ease ash-tip trimming over ~150ms in main.js so the tip peels back cleanly instead of popping in 1 frame.
 let trimAnim = null;
 const ashSystem = new AshSystem(scene, tipGroup ?? cigaretteGroup, {
@@ -166,12 +172,19 @@ const ashSystem = new AshSystem(scene, tipGroup ?? cigaretteGroup, {
     onAshSpark: (pos, count, vel) => sparkSystem.spawnFromAsh(pos, count, vel),
     onAshDrop: ({ stub }) => {
         if (typeof cigaretteGroup.trimAsh !== 'function') return;
-        const startStub = Math.max(stub + 0.16, ashSystem.ashLen());
-        trimAnim = { elapsed: 0, duration: 0.16, from: startStub, to: stub };
+        // Clean 1:1 fracture handoff: immediately cleave cigarette ash at the exact seam where AshSystem's hinging tip begins!
+        trimAnim = null;
+        cigaretteGroup.trimAsh(stub);
     },
 });
 smokeSystem.attachAshSystem(ashSystem);
-sparkSystem.ready.catch(error => {
+sparkSystem.ready.then(() => {
+    // Pre-compile three.quarks spark shader during idle boot so first spark burst has 0 compile hitch.
+    const prevSparkVis = sparkSystem.batchRenderer.visible;
+    sparkSystem.batchRenderer.visible = true;
+    renderer.compile(scene, camera);
+    sparkSystem.batchRenderer.visible = prevSparkVis;
+}).catch(error => {
     console.error('Tia lửa beanfx:', error);
     const message = document.createElement('p');
     message.setAttribute('role', 'alert');
@@ -180,16 +193,142 @@ sparkSystem.ready.catch(error => {
     container.appendChild(message);
 });
 const emitterPos = new THREE.Vector3();
+const physTipPos = new THREE.Vector3();
 const smokeEmitterPos = new THREE.Vector3();
 const windVector = new THREE.Vector3();
 const colliderA = new THREE.Vector3();
 const colliderB = new THREE.Vector3();
 const sparkLightPos = new THREE.Vector3();
+const flameDirLocal = new THREE.Vector3();
+const invCigQuat = new THREE.Quaternion();
+const cigOccludeA = new THREE.Vector3();
+const cigOccludeB = new THREE.Vector3();
+const cigCapsuleCtx = { a: cigOccludeA, b: cigOccludeB, radius: 0.585 };
 const ashPlugMesh = cigaretteGroup.children.find(c => c?.isMesh) ?? null;
 
-// 2. CẤU HÌNH KÉO THẢ CHUỘT (DRAG CONTROLS) CHO ĐIẾU THUỐC
+// 2. KÉO DI CHUYỂN QUE DIÊM CHÁY SẴN TRONG KHÔNG GIAN 3D (ƯU TIÊN TRƯỚC DRAG/ORBIT)
 let isDragging = false;
+let isDraggingMatch = false;
+let isHoveringMatch = false;
+let matchDragPointerId = null;
+let hoverDirty = false;
+let pendingHoverClientX = 0;
+let pendingHoverClientY = 0;
+const matchRaycaster = new THREE.Raycaster();
+const matchPointerNdc = new THREE.Vector2();
+const matchDragPlane = new THREE.Plane();
+const matchDragHit = new THREE.Vector3();
+const matchDragProjected = new THREE.Vector3();
+const matchDragOffset = new THREE.Vector3();
+const matchCamNormal = new THREE.Vector3();
 
+function updateMatchPointerNdc(event) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    matchPointerNdc.x = ((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    matchPointerNdc.y = -((event.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+}
+
+function endMatchDrag() {
+    if (!isDraggingMatch) return;
+    isDraggingMatch = false;
+    matchDragPointerId = null;
+    matchSystem.setDragging(false);
+    controls.enabled = true;
+    dragControls.enabled = true;
+    document.body.style.cursor = isHoveringMatch ? 'grab' : 'auto';
+}
+
+const onMatchPointerDown = (event) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    if (matchSystem.getSnapshot().isLit || !matchSystem.group.visible) return;
+    updateMatchPointerNdc(event);
+    matchRaycaster.setFromCamera(matchPointerNdc, camera);
+    const hits = matchRaycaster.intersectObjects(matchSystem.dragTargets, false);
+    if (hits.length === 0) return;
+
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    isDraggingMatch = true;
+    matchDragPointerId = event.pointerId;
+
+    // Drag along camera-facing plane passing right through cigarette tip so 2D screen alignment matches 3D depth!
+    cigaretteGroup.updateMatrixWorld();
+    cigaretteGroup.getPhysicalTipWorldPosition?.(physTipPos);
+    camera.getWorldDirection(matchCamNormal);
+    matchDragPlane.setFromNormalAndCoplanarPoint(matchCamNormal, physTipPos);
+    if (matchRaycaster.ray.intersectPlane(matchDragPlane, matchDragHit)) {
+        matchDragPlane.projectPoint(matchSystem.group.position, matchDragProjected);
+        matchDragOffset.copy(matchDragProjected).sub(matchDragHit);
+    } else {
+        matchDragOffset.set(0, 0, 0);
+    }
+
+    matchSystem.setDragging(true);
+    controls.enabled = false;
+    dragControls.enabled = false;
+    document.body.style.cursor = 'grabbing';
+};
+
+const onMatchPointerMove = (event) => {
+    if (isDraggingMatch) {
+        if (matchDragPointerId !== null && event.pointerId !== matchDragPointerId) return;
+        updateMatchPointerNdc(event);
+        matchRaycaster.setFromCamera(matchPointerNdc, camera);
+        camera.getWorldDirection(matchCamNormal);
+        matchDragPlane.setFromNormalAndCoplanarPoint(matchCamNormal, physTipPos);
+        if (matchRaycaster.ray.intersectPlane(matchDragPlane, matchDragHit)) {
+            matchDragHit.add(matchDragOffset);
+            matchSystem.setWorldPosition(matchDragHit);
+        }
+        return;
+    }
+    if (isDragging || matchSystem.getSnapshot().isLit || !matchSystem.group.visible) {
+        if (isHoveringMatch) {
+            isHoveringMatch = false;
+            if (!isDragging) document.body.style.cursor = 'auto';
+        }
+        hoverDirty = false;
+        return;
+    }
+    // Defer hover raycast to once per rAF frame instead of running at raw 120-240Hz mouse polling!
+    pendingHoverClientX = event.clientX;
+    pendingHoverClientY = event.clientY;
+    hoverDirty = true;
+};
+
+function flushMatchHoverRaycast() {
+    if (!hoverDirty || isDraggingMatch || isDragging) return;
+    hoverDirty = false;
+    if (matchSystem.getSnapshot().isLit || !matchSystem.group.visible) {
+        if (isHoveringMatch) {
+            isHoveringMatch = false;
+            document.body.style.cursor = 'auto';
+        }
+        return;
+    }
+    const rect = renderer.domElement.getBoundingClientRect();
+    matchPointerNdc.x = ((pendingHoverClientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    matchPointerNdc.y = -((pendingHoverClientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+    matchRaycaster.setFromCamera(matchPointerNdc, camera);
+    const hit = matchRaycaster.intersectObjects(matchSystem.dragTargets, false).length > 0;
+    if (hit !== isHoveringMatch) {
+        isHoveringMatch = hit;
+        document.body.style.cursor = hit ? 'grab' : 'auto';
+    }
+}
+
+const onMatchPointerUp = (event) => {
+    if (!isDraggingMatch) return;
+    if (matchDragPointerId !== null && event.pointerId !== matchDragPointerId) return;
+    endMatchDrag();
+};
+
+renderer.domElement.addEventListener('pointerdown', onMatchPointerDown, { capture: true });
+window.addEventListener('pointermove', onMatchPointerMove);
+window.addEventListener('pointerup', onMatchPointerUp);
+window.addEventListener('pointercancel', onMatchPointerUp);
+
+// 3. CẤU HÌNH KÉO THẢ CHUỘT (DRAG CONTROLS) CHO ĐIẾU THUỐC
 const dragControls = new DragControls([cigaretteGroup], camera, renderer.domElement);
 dragControls.transformGroup = true;
 
@@ -206,10 +345,10 @@ dragControls.addEventListener('dragend', () => {
 });
 
 dragControls.addEventListener('hoveron', () => {
-    if (!isDragging) document.body.style.cursor = 'grab';
+    if (!isDragging && !isDraggingMatch) document.body.style.cursor = 'grab';
 });
 dragControls.addEventListener('hoveroff', () => {
-    if (!isDragging) document.body.style.cursor = 'auto';
+    if (!isDragging && !isDraggingMatch && !isHoveringMatch) document.body.style.cursor = 'auto';
 });
 
 // THIẾT LẬP BẢNG ĐIỀU KHIỂN UI (LIL-GUI)
@@ -217,9 +356,9 @@ const gui = new GUI({ title: 'ĐIỀU KHIỂN MÔ PHỎNG' });
 
 const params = normalizeSettings(CONFIG, CONFIG);
 
-function syncGlow() {
+function syncGlow(ignitionScale = matchSystem.getSnapshot().ignitionProgress) {
     const effectiveGlow = THREE.MathUtils.clamp(
-        params.glowIntensity * smokeSystem.getHeatFactor(),
+        params.glowIntensity * smokeSystem.getHeatFactor() * ignitionScale,
         0,
         3,
     );
@@ -268,8 +407,7 @@ function addRangeRow(folder, label, obj, minKey, maxKey, lo, hi, step, onChange)
 }
 
 const burnState = { burnSpeed: 0.50 };
-cigaretteGroup.setBurnSpeed?.(burnState.burnSpeed);
-ashSystem.setBurnSpeed(burnState.burnSpeed);
+let wasLit = false;
 
 const cigFolder = gui.addFolder('Điếu thuốc');
 cigFolder.add(params, 'glowIntensity', 0, 5, 0.1)
@@ -278,6 +416,7 @@ cigFolder.add(params, 'glowIntensity', 0, 5, 0.1)
 cigFolder.add(burnState, 'burnSpeed', 0, 1.5, 0.01)
    .name('Tốc độ cháy')
    .onChange(val => {
+       if (!matchSystem.getSnapshot().isLit) return;
        cigaretteGroup.setBurnSpeed?.(val);
        ashSystem.setBurnSpeed(val);
    });
@@ -288,19 +427,134 @@ cigFolder.add(params, 'oxygenLevel', 0, 2, 0.05)
        syncGlow();
    });
 cigFolder.add(params, 'enableMovement').name('Thuốc đung đưa');
+let flickCtrl = null;
 const cigActions = {
-    flickAsh: () => smokeSystem.triggerAshFall({ source: 'manual' }),
+    flickAsh: () => {
+        if (!matchSystem.getSnapshot().isLit) return;
+        smokeSystem.triggerAshFall({ source: 'manual' });
+    },
     resetCigarette: () => {
+        endMatchDrag();
         trimAnim = null;
+        wasLit = false;
+        matchSystem.reset();
         cigaretteGroup.resetCigarette?.();
+        cigaretteGroup.setLiveBurn?.(false);
+        cigaretteGroup.setBurnSpeed?.(0);
+        cigaretteGroup.setIgnitionState?.(0, 0, 0);
+        smokeSystem.setIgnitionLevel(0);
         smokeSystem.reset();
-        sparkSystem.reset();
+        smokeSystem.clearActiveParticles();
+        sparkSystem.reset(0);
         ashSystem.reset();
-        syncGlow();
+        ashSystem.setBurnSpeed(0);
+        flickCtrl?.disable();
+        syncGlow(0);
+        updateIgniteHud(matchSystem.getSnapshot());
     },
 };
-cigFolder.add(cigActions, 'flickAsh').name('Gạt tàn');
+flickCtrl = cigFolder.add(cigActions, 'flickAsh').name('Gạt tàn');
+flickCtrl.disable();
 cigFolder.add(cigActions, 'resetCigarette').name('Châm điếu mới');
+
+// DRAG-MATCH / HOLD-SPACE FLOATING HUD
+const igniteHud = document.createElement('div');
+igniteHud.className = 'ignite-hud';
+igniteHud.innerHTML = `
+    <div class="ignite-status-row">
+        <span class="ignite-dot" aria-hidden="true"></span>
+        <span class="ignite-status">Chưa châm — Kéo que diêm vào đầu thuốc</span>
+    </div>
+    <button type="button" class="ignite-btn" aria-label="Giữ để tự đưa que diêm châm thuốc">
+        <span class="ignite-scorch-bar" aria-hidden="true"></span>
+        <span class="ignite-fill" aria-hidden="true"></span>
+        <span class="ignite-btn-label">Kéo diêm hoặc giữ <kbd>Space</kbd></span>
+    </button>
+`;
+document.body.appendChild(igniteHud);
+
+const igniteBtn = igniteHud.querySelector('.ignite-btn');
+const igniteStatusEl = igniteHud.querySelector('.ignite-status');
+const igniteFillEl = igniteHud.querySelector('.ignite-fill');
+const igniteScorchEl = igniteHud.querySelector('.ignite-scorch-bar');
+let lastHudStateKey = '';
+let lastFillPct = -1;
+let lastScorchPct = -1;
+
+function setHoldLighting(active) {
+    matchSystem.setHolding(active);
+    const holding = matchSystem.isHolding;
+    igniteBtn.classList.toggle('is-holding', holding);
+}
+
+function updateIgniteHud(snap) {
+    const stateKey = `${snap.state}:${snap.isHolding ? 1 : 0}:${snap.isDragging ? 1 : 0}:${snap.isContacting ? 1 : 0}`;
+    if (stateKey !== lastHudStateKey) {
+        lastHudStateKey = stateKey;
+        igniteHud.dataset.state = snap.state;
+        igniteBtn.classList.toggle('is-holding', snap.isHolding || snap.isContacting);
+        igniteBtn.disabled = snap.isLit;
+        if (snap.state === IGNITION_STATE.LIT) {
+            igniteStatusEl.textContent = 'Đang cháy';
+        } else if (snap.state === IGNITION_STATE.IGNITING) {
+            igniteStatusEl.textContent = 'Đang bén lửa...';
+        } else if (snap.state === IGNITION_STATE.SCORCHING) {
+            igniteStatusEl.textContent = snap.isContacting ? 'Đang làm xém...' : 'Đã xém đầu';
+        } else {
+            igniteStatusEl.textContent = snap.isDragging
+                ? 'Đưa ngọn lửa sát đầu thuốc...'
+                : 'Chưa châm — Kéo que diêm vào đầu thuốc';
+        }
+    }
+    const fillPct = Math.round(snap.ignitionProgress * 100);
+    if (fillPct !== lastFillPct) {
+        lastFillPct = fillPct;
+        igniteFillEl.style.width = `${fillPct}%`;
+    }
+    const scorchPct = Math.round(snap.scorchProgress * 100);
+    if (scorchPct !== lastScorchPct) {
+        lastScorchPct = scorchPct;
+        igniteScorchEl.style.width = `${scorchPct}%`;
+    }
+}
+
+const onPointerDown = (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
+    igniteBtn.setPointerCapture?.(e.pointerId);
+    setHoldLighting(true);
+};
+const onPointerRelease = () => setHoldLighting(false);
+const onKeyDown = (e) => {
+    if (e.code !== 'Space' || e.repeat) return;
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    e.preventDefault();
+    setHoldLighting(true);
+};
+const onKeyUp = (e) => {
+    if (e.code !== 'Space') return;
+    setHoldLighting(false);
+};
+const onWindowBlur = () => {
+    setHoldLighting(false);
+    endMatchDrag();
+};
+const onVisibilityChange = () => {
+    if (document.hidden) {
+        setHoldLighting(false);
+        endMatchDrag();
+    }
+};
+
+igniteBtn.addEventListener('pointerdown', onPointerDown);
+igniteBtn.addEventListener('pointerup', onPointerRelease);
+igniteBtn.addEventListener('pointercancel', onPointerRelease);
+igniteBtn.addEventListener('lostpointercapture', onPointerRelease);
+window.addEventListener('keydown', onKeyDown);
+window.addEventListener('keyup', onKeyUp);
+window.addEventListener('blur', onWindowBlur);
+document.addEventListener('visibilitychange', onVisibilityChange);
 
 const smokeFolder = gui.addFolder('Hệ thống Khói');
 const updateDensityRange = () => smokeSystem.setSmokeDensityRange(params.smokeDensityMin, params.smokeDensityMax);
@@ -406,6 +660,31 @@ const presetActions = {
 saveController = gui.add(presetActions, 'saveJson').name('Lưu JSON');
 applySettings(params);
 
+// Khởi động ở trạng thái CHƯA CHÂM (UNLIT): điếu thuốc nguyên vẹn, không khói/tia lửa/tro cháy
+cigaretteGroup.setLiveBurn?.(false);
+cigaretteGroup.setBurnSpeed?.(0);
+cigaretteGroup.setIgnitionState?.(0, 0, 0);
+smokeSystem.setIgnitionLevel(0);
+smokeSystem.clearActiveParticles();
+sparkSystem.setHeatFactor(0);
+ashSystem.setBurnSpeed(0);
+syncGlow(0);
+updateIgniteHud(matchSystem.getSnapshot());
+
+// Pre-compile ALL scene shaders (including initially-hidden ashPlugMesh & smoke points) at boot
+// so first smoke emission & first Gạt tàn have ZERO synchronous shader-compile freeze frames!
+const prevSmokeVis = smokeSystem.points.visible;
+const prevPlugVis = ashPlugMesh ? ashPlugMesh.visible : false;
+smokeSystem.points.visible = true;
+if (ashPlugMesh) ashPlugMesh.visible = true;
+renderer.compile(scene, camera);
+smokeSystem.points.visible = prevSmokeVis;
+if (ashPlugMesh) ashPlugMesh.visible = prevPlugVis;
+
+// Adaptive Dynamic Resolution Scaling (keeps smooth FPS on HiDPI/laptop iGPUs without visual flicker)
+let emaFrameMs = 16.6;
+let dprAdjustCooldown = 0;
+
 // ANIMATION LOOP
 const timer = new THREE.Timer();
 timer.connect(document);
@@ -417,11 +696,68 @@ function animate(timestamp) {
     const deltaTime = timer.getDelta();
     const elapsedTime = timer.getElapsed();
 
+    // Rolling frame-time monitor for smooth Adaptive DPR (1.0 .. maxPixelRatio)
+    if (deltaTime > 0 && deltaTime < 0.25) {
+        emaFrameMs += (deltaTime * 1000 - emaFrameMs) * 0.08;
+        dprAdjustCooldown = Math.max(0, dprAdjustCooldown - deltaTime);
+        if (dprAdjustCooldown <= 0) {
+            if (emaFrameMs > 21.5 && currentPixelRatio > 1.0) {
+                currentPixelRatio = Math.max(1.0, Math.round((currentPixelRatio - 0.25) * 4) / 4);
+                renderer.setPixelRatio(currentPixelRatio);
+                dprAdjustCooldown = 1.2;
+            } else if (emaFrameMs < 13.5 && currentPixelRatio < maxPixelRatio) {
+                currentPixelRatio = Math.min(maxPixelRatio, Math.round((currentPixelRatio + 0.25) * 4) / 4);
+                renderer.setPixelRatio(currentPixelRatio);
+                dprAdjustCooldown = 2.5;
+            }
+        }
+    }
+
+    flushMatchHoverRaycast();
+
     if (params.enableMovement && !isDragging) {
         cigaretteGroup.position.x = Math.sin(elapsedTime * 0.8) * 0.5;
         cigaretteGroup.position.y = Math.cos(elapsedTime * 0.6) * 0.3;
         cigaretteGroup.position.z = Math.sin(elapsedTime * 0.5) * 0.2;
     }
+
+    cigaretteGroup.updateMatrixWorld();
+    if (cigaretteGroup.getPhysicalTipWorldPosition) {
+        cigaretteGroup.getPhysicalTipWorldPosition(physTipPos);
+    } else {
+        cigaretteGroup.getWorldPosition(physTipPos);
+    }
+
+    // Exact cigarette cylinder occlusion capsule for half-res volumetric flame pass
+    const occludeFrontX = matchSystem.getSnapshot().isLit ? (tipGroup ? tipGroup.position.x : -0.22) : -0.58;
+    cigOccludeA.set(Math.max(-7.6, occludeFrontX), 0, 0).applyMatrix4(cigaretteGroup.matrixWorld);
+    cigOccludeB.set(-(CIGARETTE.totalLength - 0.58), 0, 0).applyMatrix4(cigaretteGroup.matrixWorld);
+
+    smokeSystem.getWindVector(windVector);
+    const matchSnap = matchSystem.update(deltaTime, {
+        tipWorldPos: physTipPos,
+        wind: windVector,
+        camera,
+        cigCapsule: cigCapsuleCtx,
+    });
+
+    if (matchSnap.isLit && !wasLit) {
+        wasLit = true;
+        endMatchDrag();
+        cigaretteGroup.setLiveBurn?.(true);
+        cigaretteGroup.setBurnSpeed?.(burnState.burnSpeed);
+        ashSystem.setBurnSpeed(burnState.burnSpeed);
+        flickCtrl?.enable();
+    }
+
+    cigaretteGroup.getWorldQuaternion(invCigQuat).invert();
+    flameDirLocal.copy(matchSnap.flameDir).applyQuaternion(invCigQuat);
+    cigaretteGroup.setIgnitionState?.(
+        matchSnap.ignitionProgress,
+        matchSnap.scorchProgress,
+        matchSnap.flameHeat,
+        flameDirLocal,
+    );
 
     if (cigaretteGroup.update) {
         cigaretteGroup.update(deltaTime);
@@ -437,9 +773,11 @@ function animate(timestamp) {
         : tipGroup
             ? THREE.MathUtils.clamp((-0.22 - tipGroup.position.x) / 5.23, 0, 1)
             : 0;
+
+    smokeSystem.setIgnitionLevel(matchSnap.smokeDrive);
     smokeSystem.setBurnProgress(burnProgress);
     sparkSystem.setBurnProgress(burnProgress);
-    ashSystem.setHeatFactor(smokeSystem.getHeatFactor());
+    ashSystem.setHeatFactor(matchSnap.isLit ? smokeSystem.getHeatFactor() : 0);
     ashSystem.updateEmitterPosition(emitterPos);
     ashSystem.setBurnProgress(burnProgress);
     if (trimAnim && typeof cigaretteGroup.trimAsh === 'function') {
@@ -449,7 +787,7 @@ function animate(timestamp) {
         cigaretteGroup.trimAsh(THREE.MathUtils.lerp(trimAnim.from, trimAnim.to, eased));
         if (t >= 1) trimAnim = null;
     }
-    syncGlow();
+    syncGlow(matchSnap.ignitionProgress);
 
     const frontX = tipGroup ? tipGroup.position.x : 0;
     const capAX = Math.max(-(CIGARETTE.totalLength - CIGARETTE.radius), frontX - CIGARETTE.radius);
@@ -457,35 +795,58 @@ function animate(timestamp) {
     colliderB.set(-(CIGARETTE.totalLength - CIGARETTE.radius), 0, 0).applyMatrix4(cigaretteGroup.matrixWorld);
     smokeSystem.setColliderCapsule(colliderA, colliderB, CIGARETTE.radius);
 
-    // Offset smoke emitter near the outer end of the attached ash (still inside the ash head, synced with trimAsh).
-    const ashOuterX = ashPlugMesh?.visible ? ashPlugMesh.position.x + 0.08 : 0.0;
-    const liveAshLen = Math.max(0.10, ashOuterX - frontX);
-    const smokeOffsetDist = Math.max(0.02, liveAshLen * 0.78 - 0.07);
-    const smokeDroopY = -smokeOffsetDist * smokeOffsetDist * 0.055;
-    smokeEmitterPos.set(frontX + smokeOffsetDist, smokeDroopY, 0).applyMatrix4(cigaretteGroup.matrixWorld);
+    if (matchSnap.isLit) {
+        // Offset smoke emitter near the outer end of the attached ash (still inside the ash head, synced with trimAsh).
+        const ashOuterX = ashPlugMesh?.visible ? ashPlugMesh.position.x + 0.08 : 0.0;
+        const liveAshLen = Math.max(0.10, ashOuterX - frontX);
+        const smokeOffsetDist = Math.max(0.02, liveAshLen * 0.78 - 0.07);
+        const smokeDroopY = -smokeOffsetDist * smokeOffsetDist * 0.055;
+        smokeEmitterPos.set(frontX + smokeOffsetDist, smokeDroopY, 0).applyMatrix4(cigaretteGroup.matrixWorld);
+    } else {
+        smokeEmitterPos.set(-0.04, 0.06, 0).applyMatrix4(cigaretteGroup.matrixWorld);
+    }
 
     smokeSystem.updateEmitterPosition(smokeEmitterPos);
     smokeSystem.update(deltaTime);
     smokeSystem.getWindVector(windVector);
     const heatFactor = smokeSystem.getHeatFactor();
-    sparkSystem.setHeatFactor(heatFactor);
-    sparkSystem.updateEmitterPosition(emitterPos);
+    const sparkHeat = matchSnap.isLit
+        ? heatFactor
+        : matchSnap.ignitionProgress > 0.55
+            ? heatFactor * matchSnap.ignitionProgress
+            : 0;
+    sparkSystem.setHeatFactor(sparkHeat);
+    sparkSystem.updateEmitterPosition(matchSnap.isLit ? emitterPos : physTipPos);
     sparkSystem.update(deltaTime, windVector);
     const sparkLight = sparkSystem.getSparkLightState(sparkLightPos);
     ashSystem.setSparkLight(sparkLight.position, sparkLight.intensity);
     ashSparkLight.position.copy(sparkLight.position);
-    ashSparkLight.intensity = sparkLight.intensity * 1.4;
+    ashSparkLight.intensity = sparkLight.intensity * 1.85;
     ashSystem.update(deltaTime, windVector);
 
+    updateIgniteHud(matchSnap);
+
     controls.update();
+    matchSystem.renderFlamePass(renderer, camera);
     renderer.render(scene, camera);
+    matchSystem.compositeFlame(renderer);
 }
 
 animate();
 
 window.addEventListener('pagehide', event => {
     if (event.persisted) return;
+    renderer.domElement.removeEventListener('pointerdown', onMatchPointerDown, { capture: true });
+    window.removeEventListener('pointermove', onMatchPointerMove);
+    window.removeEventListener('pointerup', onMatchPointerUp);
+    window.removeEventListener('pointercancel', onMatchPointerUp);
+    window.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('keyup', onKeyUp);
+    window.removeEventListener('blur', onWindowBlur);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    igniteHud.remove();
     timer.dispose();
+    matchSystem.dispose();
     smokeSystem.dispose();
     sparkSystem.dispose();
     ashSystem.dispose();

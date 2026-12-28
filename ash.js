@@ -437,43 +437,44 @@ function createAshMaterial(uniforms) {
 
          float h1 = nBase * 0.6 + nDetail * 0.4;
          float h2 = fbm(nCoord + vec3(0.08, 0.08, 0.0)) * 0.6 + noise3D((nCoord + vec3(0.08)) * 3.8) * 0.4;
-         float bumpLight = clamp(0.88 + (h1 - h2) * 3.4, 0.42, 1.38);
+         float bumpLight = clamp(0.74 + (h1 - h2) * 3.4, 0.30, 1.32);
 
-         vec3 ashDark = vec3(0.11, 0.11, 0.11);
-         vec3 ashMid = vec3(0.39, 0.39, 0.38);
-         vec3 ashLight = vec3(0.66, 0.65, 0.64);
+         // Match cigarette.js matte charcoal-grey ash palette 1:1 so detaching chunks never flash bright copper!
+         vec3 ashDark = vec3(0.06, 0.06, 0.06);
+         vec3 ashMid = vec3(0.31, 0.31, 0.30);
+         vec3 ashLight = vec3(0.54, 0.53, 0.52);
 
          vec3 ashCol = mix(ashDark, ashMid, smoothstep(0.20, 0.60, h1));
          ashCol = mix(ashCol, ashLight, smoothstep(0.62, 0.88, h1) * 0.85);
          ashCol *= bumpLight;
-         ashCol = mix(ashCol, vec3(0.03, 0.03, 0.03), deepCrack * 0.84);
+         ashCol = mix(ashCol, vec3(0.02, 0.02, 0.02), deepCrack * 0.88);
 
          vec3 N = normalize(vWorldNorm);
-         float keyDiff = clamp(0.68 + 0.42 * dot(N, normalize(vec3(0.38, 0.75, 0.54))), 0.48, 1.15);
-         float fillDiff = clamp(0.14 + 0.18 * dot(N, normalize(vec3(-0.6, 0.35, 0.7))), 0.0, 0.25);
+         float keyDiff = clamp(0.58 + 0.44 * dot(N, normalize(vec3(0.38, 0.75, 0.54))), 0.36, 1.06);
+         float fillDiff = clamp(0.10 + 0.16 * dot(N, normalize(vec3(-0.6, 0.35, 0.7))), 0.0, 0.22);
 
-         // Warm ember glow from the burning cigarette tip onto nearby detaching ash.
+         // Subtle directional ember bounce strictly on faces pointing back toward the hot cigarette tip.
          vec3 toTip = uTipPos - vWorldPos;
          float tipDist = length(toTip);
-         float tipAtten = 1.0 / (1.0 + tipDist * tipDist * 1.15);
-         float tipFace = 0.25 + 0.75 * max(0.0, dot(N, toTip / max(tipDist, 0.001)));
-         vec3 tipBounce = vec3(0.95, 0.24, 0.03) * tipAtten * tipFace * min(uGlowIntensity, 1.2) * 0.24;
+         float tipAtten = 1.0 / (1.0 + tipDist * tipDist * 1.9);
+         float tipFace = max(0.0, dot(N, toTip / max(tipDist, 0.001)));
+         vec3 tipBounce = vec3(0.95, 0.22, 0.02) * tipAtten * tipFace * min(uGlowIntensity, 1.2) * 0.12;
 
-         // Dynamic spark illumination: flying sparks cast flickering fiery highlights onto the ash.
+         // Restrained flickering highlight from nearby flying sparks (keeps outer ash matte grey!).
          vec3 toSpark = uSparkLightPos - vWorldPos;
          float sparkDist = length(toSpark);
-         float sparkAtten = 1.0 / (1.0 + sparkDist * sparkDist * 0.95);
-         float sparkFace = 0.25 + 0.75 * max(0.0, dot(N, toSpark / max(sparkDist, 0.001)));
-         vec3 sparkBounce = vec3(1.0, 0.42, 0.08) * sparkAtten * sparkFace * min(uSparkLightIntensity, 1.35) * 0.36;
+         float sparkAtten = 1.0 / (1.0 + sparkDist * sparkDist * 2.4);
+         float sparkFace = max(0.0, dot(N, toSpark / max(sparkDist, 0.001)));
+         vec3 sparkBounce = vec3(1.0, 0.40, 0.07) * sparkAtten * sparkFace * min(uSparkLightIntensity, 1.35) * 0.13;
 
-         // Glowing internal ember veins inside cracks & fractured char edge (keeps grey ash texture crisp).
-         float fm = smoothstep(0.14, 0.0, vFrac);
+         // Glowing internal ember veins concentrated right along the torn rear fracture seam, cool matte grey on outer tip!
+         float fm = smoothstep(0.18, 0.0, vFrac);
          float core = 1.0 - smoothstep(0.45, 0.96, vRad);
-         ashCol = mix(ashCol, ashCol * 0.58, fm * core * 0.65);
-         float heatClamped = min(vHeat, 1.2);
-         float crackGlow = deepCrack * smoothstep(0.48, 0.84, emberPulse) * heatClamped * 0.95;
-         float seamGlow = fm * smoothstep(0.48, 0.84, emberPulse) * heatClamped * 0.85;
-         vec3 deepGlow = vec3(0.98, 0.22, 0.02) * (seamGlow + crackGlow);
+         ashCol = mix(ashCol, ashCol * 0.56, fm * core * 0.65);
+         float heatClamped = min(vHeat, 1.15);
+         float crackGlow = deepCrack * smoothstep(0.50, 0.85, emberPulse) * heatClamped * (0.16 + 0.84 * fm) * 0.58;
+         float seamGlow = fm * smoothstep(0.46, 0.84, emberPulse) * heatClamped * 0.72;
+         vec3 deepGlow = vec3(0.98, 0.20, 0.02) * (seamGlow + crackGlow);
 
          gl_FragColor.rgb = ashCol * (keyDiff + fillDiff) + tipBounce + sparkBounce + deepGlow;
          #include <dithering_fragment>`,
@@ -521,7 +522,25 @@ function makeSlot(meshIndex, indexInMesh, kind) {
     localY: 0,
     localZ: 0,
     rollOffset: 0,
+    hinging: false,
+    hingeAge: 0,
+    hingeDuration: 0.16,
+    hingeMaxAngle: -0.46,
+    hingePivotX: 0.14,
+    hingePivotY: -0.20,
+    relPivotX: 0.15,
+    relPivotY: 0.20,
+    relPivotZ: 0,
+    crackDirX: 0.3,
+    crackDirY: 0.2,
+    crackDirZ: 0,
+    crackSpread: 0.05,
+    crackDust: false,
+    releaseBoost: 0.18,
+    source: 'burn',
     sparkBurstPending: 0,
+    releaseSparkBurst: 0,
+    baseLocalQuat: new THREE.Quaternion(),
     pos: new THREE.Vector3(),
     vel: new THREE.Vector3(),
     quat: new THREE.Quaternion(),
@@ -592,6 +611,7 @@ export class AshSystem {
     this.tmpScale = new THREE.Vector3();
     this.tmpQuat = new THREE.Quaternion();
     this.tmpDeltaQuat = new THREE.Quaternion();
+    this.tmpEmitterQuat = new THREE.Quaternion();
     this.tmpAxis = new THREE.Vector3();
     this.tmpBasisX = new THREE.Vector3(1, 0, 0);
     this.tmpBasisY = new THREE.Vector3(0, 1, 0);
@@ -765,6 +785,79 @@ export class AshSystem {
     return THREE.MathUtils.clamp(this.heatFactor, 0, 1.5) * (0.42 + 0.58 * burnFrontProximity) * speedFactor;
   }
 
+  applyHingePose(slot, u) {
+    const bend = u * u;
+    const theta = slot.hingeMaxAngle * bend;
+    const sepEase = u * u * (3 - 2 * u);
+    const sep = slot.crackSpread * sepEase;
+
+    const rx = slot.relPivotX + slot.crackDirX * sep;
+    const ry = slot.relPivotY + slot.crackDirY * sep;
+    const rz = slot.relPivotZ + slot.crackDirZ * sep;
+    const c = Math.cos(theta);
+    const s = Math.sin(theta);
+
+    const lx = slot.hingePivotX + rx * c - ry * s;
+    const ly = slot.hingePivotY + rx * s + ry * c;
+    const lz = rz;
+
+    this.tmpLocalMat.makeTranslation(lx, ly, lz);
+    this.tmpWorldMat.multiplyMatrices(this.tmpEmitterMat, this.tmpLocalMat);
+    this.tmpWorldMat.decompose(this.tmpPos, this.tmpEmitterQuat, this.tmpScale);
+    slot.pos.copy(this.tmpPos);
+
+    // Combine emitter world rotation, hinge downward bend around local +Z, and piece's initial local orientation.
+    slot.quat.copy(slot.baseLocalQuat);
+    if (Math.abs(theta) > 1e-5) {
+      this.tmpAxis.set(0, 0, 1);
+      this.tmpDeltaQuat.setFromAxisAngle(this.tmpAxis, theta);
+      slot.quat.premultiply(this.tmpDeltaQuat);
+    }
+    slot.quat.premultiply(this.tmpEmitterQuat);
+    return { lx, ly };
+  }
+
+  releaseFromHinge(slot, lx, ly) {
+    slot.hinging = false;
+    // Instantaneous tangential velocity at exact snap-off moment (zero velocity pop / zero teleport!).
+    const rawOmega = (2.0 * slot.hingeMaxAngle) / Math.max(0.06, slot.hingeDuration);
+    const omegaHinge = THREE.MathUtils.clamp(rawOmega, -5.2, -1.4);
+    const armX = lx - slot.hingePivotX;
+    const armY = ly - slot.hingePivotY;
+    const vTanLocalX = -omegaHinge * armY;
+    const vTanLocalY = omegaHinge * armX;
+
+    const tipScale = slot.source === 'shake'
+      ? Math.min(1, 4 / Math.max(1e-4, Math.hypot(this.tipVel.x, this.tipVel.y, this.tipVel.z)))
+      : slot.source === 'burn' ? 0.85 : 1.0;
+
+    slot.vel.copy(this.tipVel).multiplyScalar(tipScale);
+    slot.vel.addScaledVector(this.tmpBasisX, vTanLocalX + slot.crackDirX * slot.releaseBoost);
+    slot.vel.addScaledVector(this.tmpBasisY, vTanLocalY + slot.crackDirY * slot.releaseBoost);
+    slot.vel.addScaledVector(this.tmpBasisZ, slot.crackDirZ * slot.releaseBoost);
+
+    if (slot.source === 'manual') {
+      slot.vel.y -= 0.14 + this.random() * 0.16;
+      slot.vel.addScaledVector(this.tmpBasisX, 0.06 + this.random() * 0.10);
+    } else if (slot.source === 'shake') {
+      slot.vel.y -= 0.08 + this.random() * 0.14;
+    } else {
+      slot.vel.y -= 0.04 + this.random() * 0.06;
+    }
+
+    const pitchRate = omegaHinge * (0.58 + this.random() * 0.25);
+    slot.angVel
+      .set(0, 0, 0)
+      .addScaledVector(this.tmpBasisZ, pitchRate)
+      .addScaledVector(this.tmpBasisX, (this.random() - 0.5) * 2.2)
+      .addScaledVector(this.tmpBasisY, (this.random() - 0.5) * 1.6);
+
+    if (slot.releaseSparkBurst > 0 && this.onAshSpark && this.heatFactor > 0.05) {
+      this.onAshSpark(slot.pos, slot.releaseSparkBurst, slot.vel);
+      slot.releaseSparkBurst = 0;
+    }
+  }
+
   spawnPiece({
     kind,
     localX,
@@ -783,8 +876,15 @@ export class AshSystem {
     windFactor,
     flutterAmp,
     sparkBurst = 0,
+    releaseSparkBurst = 0,
     startDelay = 0,
     peelDuration,
+    hingePivotX = 0.14,
+    hingePivotY = -0.20,
+    hingeDuration = 0.15,
+    hingeMaxAngle = -0.44,
+    crackSpread = 0.05,
+    crackDust = false,
   }) {
     const slot = this.allocateSlot(kind);
     if (!slot) return null;
@@ -792,29 +892,39 @@ export class AshSystem {
     const isFlake = kind === 'flake';
     const droopYc = this.droopY(localX) + localY;
     const pitchAngle = Math.atan(-0.11 * localX);
-    this.tmpRotZ.makeRotationZ(pitchAngle);
-    this.tmpLocalMat.makeTranslation(localX, droopYc, localZ).multiply(this.tmpRotZ);
-    this.tmpWorldMat.multiplyMatrices(this.tmpEmitterMat, this.tmpLocalMat);
-    this.tmpWorldMat.decompose(this.tmpPos, this.tmpQuat, this.tmpScale);
 
-    if (rollOffset !== 0) {
-      this.tmpDeltaQuat.setFromAxisAngle(this.tmpBasisX, rollOffset);
-      this.tmpQuat.premultiply(this.tmpDeltaQuat);
-    }
+    // Build piece's local base orientation relative to the cigarette tip frame.
+    slot.baseLocalQuat.set(0, 0, 0, 1);
     if (kind === 'clump' || isFlake) {
       this.tmpAxis.set(this.random() - 0.5 || 1, this.random() - 0.5, this.random() - 0.5);
       const len = Math.hypot(this.tmpAxis.x, this.tmpAxis.y, this.tmpAxis.z) || 1;
       this.tmpAxis.set(this.tmpAxis.x / len, this.tmpAxis.y / len, this.tmpAxis.z / len);
       this.tmpDeltaQuat.setFromAxisAngle(this.tmpAxis, this.random() * Math.PI * 2);
-      this.tmpQuat.premultiply(this.tmpDeltaQuat);
+      slot.baseLocalQuat.premultiply(this.tmpDeltaQuat);
     }
+    if (rollOffset !== 0) {
+      this.tmpAxis.set(1, 0, 0);
+      this.tmpDeltaQuat.setFromAxisAngle(this.tmpAxis, rollOffset);
+      slot.baseLocalQuat.premultiply(this.tmpDeltaQuat);
+    }
+    if (Math.abs(pitchAngle) > 1e-5) {
+      this.tmpAxis.set(0, 0, 1);
+      this.tmpDeltaQuat.setFromAxisAngle(this.tmpAxis, pitchAngle);
+      slot.baseLocalQuat.premultiply(this.tmpDeltaQuat);
+    }
+
+    // Fracture separation vector: fans interlocking chunks outward from the ash axis & gently forward as crack opens.
+    const cdx = 0.28 + this.random() * 0.35;
+    const cdy = localY * 1.8 + (this.random() - 0.5) * 0.35;
+    const cdz = localZ * 1.8 + (this.random() - 0.5) * 0.45;
+    const cdLen = Math.hypot(cdx, cdy, cdz) || 1;
 
     slot.active = true;
     slot.resting = false;
     slot.bounced = isFlake;
     slot.age = 0;
     slot.startDelay = Math.max(0, startDelay);
-    slot.peelDuration = peelDuration ?? (isFlake ? 0.08 : 0.16 + this.random() * 0.08);
+    slot.peelDuration = peelDuration ?? (isFlake ? 0.06 : 0.10 + this.random() * 0.06);
     slot.maxLife = isFlake ? 3.8 + this.random() * 1.4 : 6.4;
     slot.restAge = 0;
     slot.restLife = isFlake ? 7 + this.random() * 3 : 10 + this.random() * 4;
@@ -829,11 +939,27 @@ export class AshSystem {
     slot.localY = localY;
     slot.localZ = localZ;
     slot.rollOffset = rollOffset;
+    slot.source = source;
+    slot.hinging = hingeDuration > 0.005;
+    slot.hingeAge = 0;
+    slot.hingeDuration = Math.max(0, hingeDuration);
+    slot.hingeMaxAngle = hingeMaxAngle;
+    slot.hingePivotX = hingePivotX;
+    slot.hingePivotY = hingePivotY;
+    slot.relPivotX = localX - hingePivotX;
+    slot.relPivotY = droopYc - hingePivotY;
+    slot.relPivotZ = localZ;
+    slot.crackDirX = cdx / cdLen;
+    slot.crackDirY = cdy / cdLen;
+    slot.crackDirZ = cdz / cdLen;
+    slot.crackSpread = crackSpread;
+    slot.crackDust = Boolean(crackDust);
+    slot.releaseBoost = (isFlake ? 0.24 : 0.14) + this.random() * velSpread * 0.55;
     slot.heat0 = heat0;
     slot.heat = heat0;
     slot.heatTau = isFlake ? 0.55 : 1.15;
     slot.sparkTimer = 0.10 + this.random() * 0.16;
-    slot.splitDone = isFlake || this.random() > 0.38;
+    slot.splitDone = isFlake || this.random() > 0.72;
     // Feather-light porous ash physics: softer gravity + air drag + natural sway.
     slot.gravity = gravity ?? (isFlake ? 1.55 : 3.8);
     slot.drag = drag ?? (isFlake ? 1.55 : 0.48);
@@ -841,56 +967,19 @@ export class AshSystem {
     slot.flutterAmp = flutterAmp ?? (isFlake ? 0.42 : 0.12);
     slot.flutterFreq = 2.8 + this.random() * 2.2;
     slot.flutterPhase = this.random() * Math.PI * 2;
-    slot.pos.copy(this.tmpPos);
-    slot.quat.copy(this.tmpQuat);
+    slot.vel.set(0, 0, 0);
+    slot.angVel.set(0, 0, 0);
 
-    const outDirY = localY;
-    const outDirZ = localZ;
-    const outLen = Math.hypot(outDirY, outDirZ);
-    const radialPush = outLen > 1e-4 ? (0.08 + this.random() * 0.14) / outLen : 0;
-
-    if (source === 'burn') {
-      slot.vel.copy(this.tipVel).multiplyScalar(0.85);
-      slot.vel.y -= (isFlake ? 0.05 : 0.07) + this.random() * 0.08;
-      slot.vel.addScaledVector(this.tmpBasisX, 0.03 + this.random() * 0.08);
-      slot.vel.addScaledVector(this.tmpBasisY, outDirY * radialPush + (this.random() - 0.5) * velSpread * 0.32);
-      slot.vel.addScaledVector(this.tmpBasisZ, outDirZ * radialPush + (this.random() - 0.5) * velSpread * 0.72);
-      const pitchRate = -(1.2 + this.random() * 1.4);
-      slot.angVel
-        .set(0, 0, 0)
-        .addScaledVector(this.tmpBasisZ, pitchRate)
-        .addScaledVector(this.tmpBasisX, (this.random() - 0.5) * 2.4)
-        .addScaledVector(this.tmpBasisY, (this.random() - 0.5) * 1.8);
-    } else if (source === 'shake') {
-      const tipSpeed = Math.hypot(this.tipVel.x, this.tipVel.y, this.tipVel.z);
-      const scale = tipSpeed > 4 ? 4 / tipSpeed : 1;
-      slot.vel.copy(this.tipVel).multiplyScalar(scale);
-      slot.vel.y -= 0.12 + this.random() * 0.18;
-      slot.vel.addScaledVector(this.tmpBasisZ, (this.random() - 0.5) * velSpread * 1.2);
-      slot.angVel
-        .set(0, 0, 0)
-        .addScaledVector(this.tmpBasisZ, (this.random() < 0.7 ? -1 : 1) * (1.8 + this.random() * 1.8))
-        .addScaledVector(this.tmpBasisX, (this.random() - 0.5) * 2.6)
-        .addScaledVector(this.tmpBasisY, (this.random() - 0.5) * 2.0);
-    } else {
-      // manual flick
-      slot.vel.copy(this.tipVel);
-      slot.vel.y -= 0.24 + this.random() * 0.22;
-      slot.vel
-        .addScaledVector(this.tmpBasisX, 0.10 + this.random() * 0.16)
-        .addScaledVector(this.tmpBasisY, outDirY * radialPush * 1.15)
-        .addScaledVector(this.tmpBasisZ, outDirZ * radialPush * 1.15 + (this.random() - 0.5) * velSpread * 1.1);
-      const pitchRate = -(2.0 + this.random() * 1.8);
-      slot.angVel
-        .set(0, 0, 0)
-        .addScaledVector(this.tmpBasisZ, pitchRate)
-        .addScaledVector(this.tmpBasisX, (this.random() - 0.5) * 2.6)
-        .addScaledVector(this.tmpBasisY, (this.random() - 0.5) * 1.8);
+    // Place flush onto the exact cigarette ash column volume at t = 0 (u = 0 -> zero gap, zero pop!).
+    const { lx, ly } = this.applyHingePose(slot, 0);
+    if (!slot.hinging) {
+      this.releaseFromHinge(slot, lx, ly);
     }
 
     slot.sparkBurstPending = sparkBurst;
+    slot.releaseSparkBurst = releaseSparkBurst;
     if (slot.startDelay <= 0 && sparkBurst > 0 && this.onAshSpark && this.heatFactor > 0.05) {
-      this.onAshSpark(slot.pos, sparkBurst, slot.vel);
+      this.onAshSpark(slot.pos, sparkBurst, this.tipVel);
       slot.sparkBurstPending = 0;
     }
     return slot;
@@ -906,144 +995,217 @@ export class AshSystem {
     const p = this.burnProgress;
     const accum = Math.max(0, p - this.lastAshBurnProgress) * this.burnRateX;
     const curAshLen = this.ashLen(p);
-    const maxAllowedL = Math.max(0.14, curAshLen - 0.05);
-    const totalL = Math.min(THREE.MathUtils.clamp(accum, 0.18, 0.54), maxAllowedL);
     this.lastAshBurnProgress = p;
 
     this.readLiveEmitterBasis();
     const frontX = this.burnFrontX(p);
-    const fractureLocalX = Math.max(0.06, curAshLen - totalL);
-    const x0 = frontX + fractureLocalX;
-    const heat0 = this.computeSeamHeat(curAshLen, totalL);
     const requestedStyle = ASH_STYLES[options.style] ? options.style : this.style;
     const isRandomMode = requestedStyle === 'random';
     const activeStyle = isRandomMode
       ? RANDOM_STYLE_POOL[Math.floor(this.random() * RANDOM_STYLE_POOL.length)]
       : requestedStyle;
+
+    // Align cigarette trim stub & detached fracture seam 1:1 so chunks break DIRECTLY off the tip with ZERO air gap!
+    const stub =
+      activeStyle === 'flakes'
+        ? Math.max(0.22, curAshLen - 0.18)
+        : activeStyle === 'crust'
+          ? 0.18
+          : 0.14;
+    const fractureLocalX = Math.min(stub, Math.max(0.08, curAshLen - 0.14));
+    const totalL = Math.max(0.16, Math.min(THREE.MathUtils.clamp(Math.max(accum, curAshLen - fractureLocalX), 0.18, 0.54), Math.max(0.16, curAshLen - fractureLocalX + 0.04)));
+    const x0 = frontX + fractureLocalX;
+    const heat0 = this.computeSeamHeat(curAshLen, totalL);
     const R = this.ashRadius;
+
+    // Shared fracture-hinge parameters for this drop (bottom rim of the fracture seam pivots downward before snapping!)
+    const hingePivotX = fractureLocalX;
+    const hingePivotY = this.droopY(fractureLocalX) - R * 0.54;
+    const baseHingeDur = source === 'manual'
+      ? 0.11 + this.random() * 0.04
+      : source === 'shake'
+        ? 0.09 + this.random() * 0.03
+        : 0.15 + this.random() * 0.06;
+    const baseHingeAng = -(0.36 + this.random() * 0.20);
     let spawned = 0;
 
     if (activeStyle === 'crust') {
-      // 1) Broken curved crescent shell shards peeling off the ash crust + glowing chips.
+      // 1) Broken curved crescent shell shards hinging down from the tip, cracking apart top-first, then tumbling!
       const shardCount = options.chunks !== undefined
         ? Math.min(3, Math.max(0, Math.floor(options.chunks)))
         : (this.random() < 0.65 ? 2 : 1);
       const baseAngle = this.random() * Math.PI * 2;
       for (let i = 0; i < shardCount; i++) {
-        const ang = baseAngle + i * (Math.PI * (0.75 + this.random() * 0.45));
-        const pieceL = totalL * (i === 0 ? 0.72 + this.random() * 0.24 : 0.46 + this.random() * 0.24);
-        const xc = fractureLocalX + pieceL * 0.5 + (i > 0 ? 0.05 : 0);
-        const rScale = R * (0.86 + this.random() * 0.14);
+        const ang = baseAngle + i * (Math.PI * (0.78 + this.random() * 0.42));
+        const pieceL = totalL * (i === 0 ? 0.78 + this.random() * 0.20 : 0.52 + this.random() * 0.22);
+        const xc = fractureLocalX + pieceL * 0.5 + (i > 0 ? 0.03 : 0);
+        const rScale = R * (0.88 + this.random() * 0.12);
         if (this.spawnPiece({
           kind: 'shard',
           localX: xc,
-          localY: Math.cos(ang) * R * 0.16,
-          localZ: Math.sin(ang) * R * 0.16,
+          localY: Math.cos(ang) * R * 0.14,
+          localZ: Math.sin(ang) * R * 0.14,
           scaleX: pieceL,
           scaleY: rScale,
-          scaleZ: rScale * (0.88 + this.random() * 0.18),
+          scaleZ: rScale * (0.88 + this.random() * 0.16),
           x0,
           source,
-          heat0: heat0 * (i === 0 ? 1.05 : 0.85),
+          heat0: heat0 * (i === 0 ? 1.05 : 0.88),
           rollOffset: ang,
           velSpread: 0.42,
-          gravity: 3.4 + this.random() * 0.9,
+          gravity: 3.4 + this.random() * 0.8,
           drag: 0.52,
           windFactor: 0.30,
           flutterAmp: 0.16,
-          startDelay: i === 0 ? 0 : 0.045 + this.random() * 0.06,
-          peelDuration: 0.16 + this.random() * 0.08,
-          sparkBurst: i === 0 ? 3 : 1,
+          hingePivotX,
+          hingePivotY,
+          hingeDuration: baseHingeDur * (i === 0 ? 0.92 : 1.08),
+          hingeMaxAngle: baseHingeAng * (i === 0 ? 1.0 : 1.12),
+          crackSpread: 0.055 + this.random() * 0.03,
+          sparkBurst: i === 0 ? 5 : 0,
+          releaseSparkBurst: i === 0 ? 4 : 3,
         })) spawned++;
       }
-      const flakeCount = options.flakes !== undefined ? Math.min(4, Math.max(0, Math.floor(options.flakes))) : (2 + Math.floor(this.random() * 3));
+      // Inner porous ash crumbs breaking out from beneath the cracked shell shards!
+      if (options.chunks === undefined) {
+        for (let i = 0; i < 2; i++) {
+          const ang = baseAngle + Math.PI * (0.45 + i * 0.95) + (this.random() - 0.5) * 0.5;
+          const cSz = R * (0.28 + this.random() * 0.18);
+          if (this.spawnPiece({
+            kind: 'clump',
+            localX: fractureLocalX + totalL * (0.18 + this.random() * 0.50),
+            localY: Math.cos(ang) * R * 0.38,
+            localZ: Math.sin(ang) * R * 0.38,
+            scaleX: cSz * (0.9 + this.random() * 0.35),
+            scaleY: cSz * (0.8 + this.random() * 0.3),
+            scaleZ: cSz * (0.85 + this.random() * 0.3),
+            x0,
+            source,
+            heat0: heat0 * (0.85 + this.random() * 0.3),
+            velSpread: 0.68,
+            gravity: 3.1 + this.random() * 0.9,
+            drag: 0.65,
+            windFactor: 0.38,
+            flutterAmp: 0.18,
+            hingePivotX,
+            hingePivotY,
+            hingeDuration: baseHingeDur * (0.80 + i * 0.16),
+            hingeMaxAngle: baseHingeAng * 0.95,
+            crackSpread: 0.075,
+          })) spawned++;
+        }
+      }
+      const flakeCount = options.flakes !== undefined ? Math.min(4, Math.max(0, Math.floor(options.flakes))) : (3 + Math.floor(this.random() * 2));
       for (let i = 0; i < flakeCount; i++) {
         const ang = this.random() * Math.PI * 2;
         const size = R * (0.14 + this.random() * 0.14);
         if (this.spawnPiece({
           kind: 'flake',
-          localX: fractureLocalX + this.random() * totalL * 0.5,
-          localY: Math.cos(ang) * R * 0.72,
-          localZ: Math.sin(ang) * R * 0.72,
+          localX: fractureLocalX + this.random() * totalL * 0.38,
+          localY: Math.cos(ang) * R * 0.68,
+          localZ: Math.sin(ang) * R * 0.68,
           scaleX: size * 1.25,
           scaleY: size,
           scaleZ: size * 0.95,
           x0,
           source,
           heat0: heat0 * 1.15,
-          startDelay: i * 0.03 + this.random() * 0.04,
-          velSpread: 0.65,
+          startDelay: baseHingeDur * (0.28 + i * 0.16),
+          hingePivotX,
+          hingePivotY,
+          hingeDuration: baseHingeDur * 0.35,
+          hingeMaxAngle: baseHingeAng * 0.45,
+          crackSpread: 0.07,
+          crackDust: true,
+          velSpread: 0.68,
         })) spawned++;
       }
     } else if (activeStyle === 'cluster') {
-      // 2) Crumbling irregular porous cluster breaking apart mid-air into jagged nuggets + flakes.
-      const mainSize = Math.min(R * 0.92, Math.max(R * 0.55, totalL * 0.88));
-      const xc = fractureLocalX + totalL * 0.45;
+      // 2) Cohesive porous ash tip hinging down, widening hairline cracks between core + nuggets, then shattering apart!
+      const mainSize = Math.min(R * 0.92, Math.max(R * 0.58, totalL * 0.88));
+      const xc = fractureLocalX + totalL * 0.48;
       if (this.spawnPiece({
         kind: 'clump',
         localX: xc,
-        localY: (this.random() - 0.5) * R * 0.25,
-        localZ: (this.random() - 0.5) * R * 0.25,
-        scaleX: mainSize * (0.95 + this.random() * 0.25),
-        scaleY: mainSize * (0.85 + this.random() * 0.25),
-        scaleZ: mainSize * (0.90 + this.random() * 0.25),
+        localY: (this.random() - 0.5) * R * 0.18,
+        localZ: (this.random() - 0.5) * R * 0.18,
+        scaleX: mainSize * (0.95 + this.random() * 0.22),
+        scaleY: mainSize * (0.86 + this.random() * 0.20),
+        scaleZ: mainSize * (0.90 + this.random() * 0.20),
         x0,
         source,
         heat0: heat0 * 1.1,
-        velSpread: 0.32,
-        gravity: 4.1,
+        velSpread: 0.34,
+        gravity: 4.0,
         drag: 0.42,
         windFactor: 0.22,
         flutterAmp: 0.10,
-        peelDuration: 0.15,
-        sparkBurst: 3,
+        hingePivotX,
+        hingePivotY,
+        hingeDuration: baseHingeDur * 1.04,
+        hingeMaxAngle: baseHingeAng,
+        crackSpread: 0.04,
+        sparkBurst: 6,
+        releaseSparkBurst: 4,
       })) spawned++;
 
       const subCount = 3 + Math.floor(this.random() * 3);
       for (let i = 0; i < subCount; i++) {
-        const ang = (i / subCount) * Math.PI * 2 + this.random() * 0.6;
-        const s = mainSize * (0.34 + this.random() * 0.32);
+        const ang = (i / subCount) * Math.PI * 2 + this.random() * 0.5;
+        const s = mainSize * (0.36 + this.random() * 0.30);
+        const isUpper = Math.cos(ang) > 0;
         if (this.spawnPiece({
           kind: 'clump',
-          localX: fractureLocalX + this.random() * totalL * 0.75,
-          localY: Math.cos(ang) * R * 0.58,
-          localZ: Math.sin(ang) * R * 0.58,
+          localX: fractureLocalX + totalL * (0.22 + this.random() * 0.62),
+          localY: Math.cos(ang) * R * 0.48,
+          localZ: Math.sin(ang) * R * 0.48,
           scaleX: s * (0.85 + this.random() * 0.35),
           scaleY: s * (0.75 + this.random() * 0.35),
           scaleZ: s * (0.85 + this.random() * 0.35),
           x0,
           source,
-          heat0: heat0 * (0.75 + this.random() * 0.45),
-          velSpread: 0.75,
-          gravity: 2.9 + this.random() * 1.2,
+          heat0: heat0 * (0.78 + this.random() * 0.42),
+          velSpread: 0.72,
+          gravity: 2.9 + this.random() * 1.1,
           drag: 0.68,
           windFactor: 0.42,
           flutterAmp: 0.18,
-          startDelay: 0.02 + i * 0.028 + this.random() * 0.03,
-          sparkBurst: i === 0 ? 2 : 0,
+          hingePivotX,
+          hingePivotY,
+          // Upper rim nuggets shear free a beat earlier as the top crack opens!
+          hingeDuration: baseHingeDur * (isUpper ? 0.76 + this.random() * 0.14 : 0.96 + this.random() * 0.16),
+          hingeMaxAngle: baseHingeAng * (isUpper ? 0.92 : 1.08),
+          crackSpread: 0.065 + this.random() * 0.035,
+          releaseSparkBurst: i < 2 ? 3 : 0,
         })) spawned++;
       }
-      for (let i = 0; i < 2; i++) {
+      for (let i = 0; i < 3; i++) {
         const ang = this.random() * Math.PI * 2;
         const size = R * (0.14 + this.random() * 0.12);
         if (this.spawnPiece({
           kind: 'flake',
-          localX: fractureLocalX + this.random() * totalL * 0.4,
-          localY: Math.cos(ang) * R * 0.75,
-          localZ: Math.sin(ang) * R * 0.75,
+          localX: fractureLocalX + this.random() * totalL * 0.35,
+          localY: Math.cos(ang) * R * 0.68,
+          localZ: Math.sin(ang) * R * 0.68,
           scaleX: size * 1.2,
           scaleY: size,
           scaleZ: size,
           x0,
           source,
           heat0: heat0 * 1.2,
-          startDelay: 0.04 + i * 0.05,
+          startDelay: baseHingeDur * (0.35 + i * 0.25),
+          hingePivotX,
+          hingePivotY,
+          hingeDuration: baseHingeDur * 0.30,
+          hingeMaxAngle: baseHingeAng * 0.40,
+          crackSpread: 0.08,
+          crackDust: true,
           velSpread: 0.85,
         })) spawned++;
       }
     } else if (activeStyle === 'eroded') {
-      // 3) Asymmetric eroded/notched diagonal tip piece + side splinter + sparks (never a smooth cylinder).
-      const pieceL = totalL * (0.88 + this.random() * 0.18);
+      // 3) Asymmetric eroded tip hinges down cleanly as one piece, shearing off its side splinter right before release!
+      const pieceL = totalL * (0.90 + this.random() * 0.14);
       const xc = fractureLocalX + pieceL * 0.5;
       if (this.spawnPiece({
         kind: 'eroded',
@@ -1051,28 +1213,32 @@ export class AshSystem {
         localY: 0,
         localZ: 0,
         scaleX: pieceL,
-        scaleY: R * 0.90,
-        scaleZ: R * 0.86,
+        scaleY: R * 0.92,
+        scaleZ: R * 0.88,
         x0,
         source,
         heat0: heat0 * 1.12,
         rollOffset: this.random() * Math.PI * 2,
-        velSpread: 0.25,
-        gravity: 4.2,
+        velSpread: 0.24,
+        gravity: 4.1,
         drag: 0.40,
         windFactor: 0.20,
         flutterAmp: 0.08,
-        peelDuration: 0.18,
-        sparkBurst: 3,
+        hingePivotX,
+        hingePivotY,
+        hingeDuration: baseHingeDur * 1.05,
+        hingeMaxAngle: baseHingeAng * 1.05,
+        crackSpread: 0.03,
+        sparkBurst: 6,
+        releaseSparkBurst: 4,
       })) spawned++;
 
-      // Paired broken edge splinter & glowing flakes.
       const ang = this.random() * Math.PI * 2;
       if (this.spawnPiece({
         kind: 'shard',
-        localX: fractureLocalX + pieceL * 0.25,
-        localY: Math.cos(ang) * R * 0.42,
-        localZ: Math.sin(ang) * R * 0.42,
+        localX: fractureLocalX + pieceL * 0.28,
+        localY: Math.cos(ang) * R * 0.38,
+        localZ: Math.sin(ang) * R * 0.38,
         scaleX: pieceL * 0.52,
         scaleY: R * 0.52,
         scaleZ: R * 0.48,
@@ -1080,91 +1246,131 @@ export class AshSystem {
         source,
         heat0: heat0 * 0.95,
         rollOffset: ang,
-        velSpread: 0.58,
+        velSpread: 0.55,
         gravity: 3.3,
         drag: 0.60,
         windFactor: 0.36,
-        startDelay: 0.05 + this.random() * 0.05,
-        sparkBurst: 1,
+        hingePivotX,
+        hingePivotY,
+        hingeDuration: baseHingeDur * 0.82,
+        hingeMaxAngle: baseHingeAng * 0.92,
+        crackSpread: 0.06,
+        releaseSparkBurst: 3,
       })) spawned++;
 
-      for (let i = 0; i < 2; i++) {
+      // Secondary porous ash crumb shearing off the opposite side of the eroded tip!
+      const cAng = ang + Math.PI * (0.85 + this.random() * 0.3);
+      const crumbSz = R * (0.30 + this.random() * 0.16);
+      if (this.spawnPiece({
+        kind: 'clump',
+        localX: fractureLocalX + pieceL * (0.18 + this.random() * 0.32),
+        localY: Math.cos(cAng) * R * 0.44,
+        localZ: Math.sin(cAng) * R * 0.44,
+        scaleX: crumbSz * 1.05,
+        scaleY: crumbSz * 0.85,
+        scaleZ: crumbSz * 0.90,
+        x0,
+        source,
+        heat0: heat0 * 0.95,
+        velSpread: 0.66,
+        gravity: 3.1 + this.random() * 0.8,
+        drag: 0.66,
+        windFactor: 0.38,
+        flutterAmp: 0.16,
+        hingePivotX,
+        hingePivotY,
+        hingeDuration: baseHingeDur * 0.74,
+        hingeMaxAngle: baseHingeAng * 0.88,
+        crackSpread: 0.075,
+      })) spawned++;
+
+      for (let i = 0; i < 3; i++) {
         const fa = this.random() * Math.PI * 2;
         const size = R * (0.14 + this.random() * 0.14);
         if (this.spawnPiece({
           kind: 'flake',
-          localX: fractureLocalX,
-          localY: Math.cos(fa) * R * 0.72,
-          localZ: Math.sin(fa) * R * 0.72,
+          localX: fractureLocalX + 0.03,
+          localY: Math.cos(fa) * R * 0.68,
+          localZ: Math.sin(fa) * R * 0.68,
           scaleX: size * 1.2,
           scaleY: size,
           scaleZ: size,
           x0,
           source,
           heat0: heat0 * 1.15,
-          startDelay: i * 0.04,
+          startDelay: baseHingeDur * (0.30 + i * 0.22),
+          hingePivotX,
+          hingePivotY,
+          hingeDuration: baseHingeDur * 0.32,
+          hingeMaxAngle: baseHingeAng * 0.4,
+          crackSpread: 0.07,
+          crackDust: true,
           velSpread: 0.70,
         })) spawned++;
       }
     } else {
-      // 4) 'flakes': Delicate papery curved ash flakes drifting and fluttering on the wind.
-      const count = 4 + Math.floor(this.random() * 3);
+      // 4) 'flakes': Tip ash disintegrates front-to-back into fluttering papery curved ash flakes drifting on wind!
+      const count = 5 + Math.floor(this.random() * 2);
       for (let i = 0; i < count; i++) {
+        const tierFrac = 1 - i / Math.max(1, count - 1); // front flakes peel off first!
         const ang = (i / count) * Math.PI * 2 + this.random() * 0.5;
-        const size = R * (0.28 + this.random() * 0.30);
+        const size = R * (0.28 + this.random() * 0.28);
         if (this.spawnPiece({
           kind: 'flake',
-          localX: fractureLocalX + this.random() * totalL * 0.85,
-          localY: Math.cos(ang) * R * 0.65,
-          localZ: Math.sin(ang) * R * 0.65,
+          localX: fractureLocalX + (0.15 + tierFrac * 0.78) * totalL,
+          localY: Math.cos(ang) * R * 0.56,
+          localZ: Math.sin(ang) * R * 0.56,
           scaleX: size * (1.1 + this.random() * 0.45),
           scaleY: size * (0.9 + this.random() * 0.3),
           scaleZ: size * (0.85 + this.random() * 0.35),
           x0,
           source,
           heat0: heat0 * (0.9 + this.random() * 0.35),
-          velSpread: 0.78,
-          gravity: 1.35 + this.random() * 0.70,
+          velSpread: 0.76,
+          gravity: 1.35 + this.random() * 0.68,
           drag: 1.55 + this.random() * 0.45,
           windFactor: 0.92,
           flutterAmp: 0.48,
-          startDelay: i * 0.032 + this.random() * 0.03,
-          sparkBurst: i === 0 ? 2 : 0,
+          hingePivotX,
+          hingePivotY,
+          hingeDuration: baseHingeDur * (0.48 + (1 - tierFrac) * 0.62),
+          hingeMaxAngle: baseHingeAng * (0.65 + (1 - tierFrac) * 0.45),
+          crackSpread: 0.065 + tierFrac * 0.04,
+          sparkBurst: i === 0 ? 5 : 0,
+          releaseSparkBurst: i === 1 ? 3 : 0,
         })) spawned++;
       }
     }
 
-    // In random mode, occasionally blend 1-2 extra stray pieces from another geometry pool so no two drops repeat.
+    // In random mode, occasionally blend 1 extra interlocking fragment from another pool for non-repeating variety.
     if (isRandomMode && this.random() < 0.45) {
       const extraKind = activeStyle === 'cluster' ? 'shard' : this.random() < 0.55 ? 'clump' : 'flake';
       const ang = this.random() * Math.PI * 2;
       const sz = R * (extraKind === 'flake' ? (0.16 + this.random() * 0.16) : (0.34 + this.random() * 0.24));
       if (this.spawnPiece({
         kind: extraKind,
-        localX: fractureLocalX + this.random() * totalL * 0.6,
-        localY: Math.cos(ang) * R * 0.55,
-        localZ: Math.sin(ang) * R * 0.55,
+        localX: fractureLocalX + this.random() * totalL * 0.65,
+        localY: Math.cos(ang) * R * 0.50,
+        localZ: Math.sin(ang) * R * 0.50,
         scaleX: sz * (0.9 + this.random() * 0.4),
         scaleY: sz * (0.8 + this.random() * 0.3),
         scaleZ: sz * (0.85 + this.random() * 0.3),
         x0,
         source,
-        heat0: heat0 * (0.7 + this.random() * 0.45),
+        heat0: heat0 * (0.75 + this.random() * 0.40),
         rollOffset: ang,
-        startDelay: 0.06 + this.random() * 0.08,
-        velSpread: 0.72,
+        hingePivotX,
+        hingePivotY,
+        hingeDuration: baseHingeDur * (0.78 + this.random() * 0.26),
+        hingeMaxAngle: baseHingeAng,
+        crackSpread: 0.06,
+        velSpread: 0.68,
       })) spawned++;
     }
 
     this.syncAllInstances();
     if (spawned > 0 && this.onAshDrop) {
-      const stub =
-        activeStyle === 'flakes'
-          ? Math.max(0.22, curAshLen - 0.16)
-          : activeStyle === 'crust'
-            ? 0.18
-            : 0.14;
-      this.onAshDrop({ style: activeStyle, stub, source });
+      this.onAshDrop({ style: activeStyle, stub: fractureLocalX, source });
     }
     return spawned;
   }
@@ -1196,8 +1402,11 @@ export class AshSystem {
           } else {
             const rem = slot.maxLife - slot.age;
             if (rem < 0.9) fadeFactor = Math.max(0, rem / 0.9);
-            // Smooth micro ease-in during the initial 60ms peel so pieces never pop in harshly.
-            if (slot.age < 0.06) fadeFactor *= 0.85 + 0.15 * (slot.age / 0.06);
+            // Primary fractured ash chunks start at FULL 1.0 scale flush with the tip (zero pop!).
+            // Only fine crack-dust flakes emerging from inside the opening seam gently ease in.
+            if (slot.crackDust && slot.age < 0.05) {
+              fadeFactor *= 0.55 + 0.45 * (slot.age / 0.05);
+            }
           }
           this.tmpScale.set(
             slot.scaleX * fadeFactor,
@@ -1265,7 +1474,7 @@ export class AshSystem {
 
     let needsEmitterSync = false;
     for (const slot of this.slots) {
-      if (slot.active && slot.startDelay > 0) {
+      if (slot.active && (slot.startDelay > 0 || slot.hinging)) {
         needsEmitterSync = true;
         break;
       }
@@ -1277,15 +1486,9 @@ export class AshSystem {
 
       if (slot.startDelay > 0) {
         slot.startDelay = Math.max(0, slot.startDelay - dt);
-        // Keep staggered pieces anchored cleanly to the live moving tip until their peel begins.
-        const pitchAngle = Math.atan(-0.11 * slot.localX);
-        this.tmpRotZ.makeRotationZ(pitchAngle);
-        this.tmpLocalMat.makeTranslation(slot.localX, slot.droopYc, slot.localZ).multiply(this.tmpRotZ);
-        this.tmpWorldMat.multiplyMatrices(this.tmpEmitterMat, this.tmpLocalMat);
-        this.tmpWorldMat.decompose(this.tmpPos, this.tmpQuat, this.tmpScale);
-        slot.pos.copy(this.tmpPos);
+        this.applyHingePose(slot, 0.25);
         if (slot.startDelay <= 0 && slot.sparkBurstPending > 0 && this.onAshSpark && this.heatFactor > 0.05) {
-          this.onAshSpark(slot.pos, slot.sparkBurstPending, slot.vel);
+          this.onAshSpark(slot.pos, slot.sparkBurstPending, this.tipVel);
           slot.sparkBurstPending = 0;
         }
         continue;
@@ -1293,6 +1496,17 @@ export class AshSystem {
 
       slot.age += dt;
       slot.heat = slot.age > 3.5 ? 0 : slot.heat0 * Math.exp(-slot.age / slot.heatTau);
+
+      // Stage 1: Cohesive fracture-hinge bend & hairline crack separation right on the cigarette tip!
+      if (slot.hinging) {
+        slot.hingeAge += dt;
+        const u = slot.hingeDuration > 1e-4 ? Math.min(1, slot.hingeAge / slot.hingeDuration) : 1;
+        const { lx, ly } = this.applyHingePose(slot, u);
+        if (u >= 1) {
+          this.releaseFromHinge(slot, lx, ly);
+        }
+        continue;
+      }
 
       if (slot.resting) {
         slot.restAge += dt;
@@ -1307,70 +1521,89 @@ export class AshSystem {
         continue;
       }
 
-      // Hot falling ash pieces occasionally shed a trailing ember spark mid-air.
-      if (!slot.isFlake && slot.heat > 0.30 && slot.age < 0.85 && this.onAshSpark) {
+      // Hot falling ash pieces shed bright trailing ember bursts mid-air while tumbling.
+      if (!slot.isFlake && slot.heat > 0.28 && slot.age < 0.95 && this.onAshSpark) {
         slot.sparkTimer -= dt;
         if (slot.sparkTimer <= 0) {
-          slot.sparkTimer = 0.20 + this.random() * 0.26;
-          if (this.random() < 0.58) {
-            this.onAshSpark(slot.pos, 1, slot.vel);
+          slot.sparkTimer = 0.16 + this.random() * 0.22;
+          if (this.random() < 0.68) {
+            this.onAshSpark(slot.pos, this.random() < 0.45 ? 3 : 2, slot.vel);
           }
         }
       }
 
-      // Subtle mid-air crumble: some larger pieces break off a tiny flake mid-fall.
-      if (!slot.splitDone && slot.age > 0.28 && slot.age < 0.65 && !slot.resting) {
+      // Visible mid-air crumble: tumbling chunks shed a smaller jagged crumb + flake while slightly conserving parent volume!
+      if (!slot.splitDone && slot.age > slot.hingeDuration + 0.12 && slot.age < slot.hingeDuration + 0.42 && !slot.resting) {
         slot.splitDone = true;
-        const flake = this.allocateSlot('flake');
-        if (flake && !flake.active) {
-          const sz = Math.max(0.04, slot.radius * (0.24 + this.random() * 0.16));
-          flake.active = true;
-          flake.resting = false;
-          flake.bounced = true;
-          flake.age = 0;
-          flake.startDelay = 0;
-          flake.peelDuration = 0.04;
-          flake.maxLife = 2.6 + this.random() * 1.0;
-          flake.restAge = 0;
-          flake.restLife = 6;
-          flake.scaleX = sz * 1.2;
-          flake.scaleY = sz;
-          flake.scaleZ = sz * 0.9;
-          flake.length = sz;
-          flake.radius = sz;
-          flake.x0 = slot.x0;
-          flake.droopYc = slot.droopYc;
-          flake.heat0 = slot.heat * 0.9;
-          flake.heat = flake.heat0;
-          flake.heatTau = 0.45;
-          flake.splitDone = true;
-          flake.gravity = 1.45;
-          flake.drag = 1.6;
-          flake.windFactor = 0.92;
-          flake.flutterAmp = 0.45;
-          flake.flutterFreq = 3.5 + this.random() * 2.5;
-          flake.flutterPhase = this.random() * Math.PI * 2;
-          flake.pos.copy(slot.pos);
-          flake.quat.copy(slot.quat);
-          flake.vel.copy(slot.vel).multiplyScalar(0.65);
-          flake.vel.x += (this.random() - 0.5) * 0.35;
-          flake.vel.z += (this.random() - 0.5) * 0.35;
-          flake.angVel.set((this.random() - 0.5) * 4, (this.random() - 0.5) * 4, (this.random() - 0.5) * 4);
+        // Slightly reduce parent scale so volume visibly transfers into the newly broken crumbs!
+        if (slot.radius > 0.16) {
+          slot.scaleX *= 0.88;
+          slot.scaleY *= 0.88;
+          slot.scaleZ *= 0.88;
+          slot.length = slot.scaleX;
+          slot.radius = (slot.scaleY + slot.scaleZ) * 0.5;
+        }
+        const subKind = slot.radius > 0.20 ? 'clump' : 'flake';
+        const sub = this.allocateSlot(subKind);
+        if (sub && !sub.active) {
+          const isSubFlake = subKind === 'flake';
+          const sz = Math.max(0.045, slot.radius * (isSubFlake ? 0.28 + this.random() * 0.16 : 0.36 + this.random() * 0.18));
+          sub.active = true;
+          sub.resting = false;
+          sub.bounced = isSubFlake;
+          sub.hinging = false;
+          sub.hingeAge = 0;
+          sub.hingeDuration = 0;
+          sub.crackDust = false;
+          sub.releaseSparkBurst = 0;
+          sub.age = 0;
+          sub.startDelay = 0;
+          sub.peelDuration = 0.04;
+          sub.maxLife = isSubFlake ? 2.8 + this.random() * 1.0 : 4.2 + this.random() * 1.2;
+          sub.restAge = 0;
+          sub.restLife = 7;
+          sub.scaleX = sz * (1.05 + this.random() * 0.25);
+          sub.scaleY = sz * (0.85 + this.random() * 0.25);
+          sub.scaleZ = sz * (0.85 + this.random() * 0.25);
+          sub.length = sub.scaleX;
+          sub.radius = (sub.scaleY + sub.scaleZ) * 0.5;
+          sub.x0 = slot.x0;
+          sub.droopYc = slot.droopYc;
+          sub.heat0 = slot.heat * 0.88;
+          sub.heat = sub.heat0;
+          sub.heatTau = 0.55;
+          sub.splitDone = true;
+          sub.gravity = isSubFlake ? 1.45 : 3.0;
+          sub.drag = isSubFlake ? 1.55 : 0.72;
+          sub.windFactor = isSubFlake ? 0.90 : 0.42;
+          sub.flutterAmp = isSubFlake ? 0.44 : 0.18;
+          sub.flutterFreq = 3.2 + this.random() * 2.4;
+          sub.flutterPhase = this.random() * Math.PI * 2;
+          sub.pos.copy(slot.pos);
+          sub.pos.x += (this.random() - 0.5) * slot.radius * 0.65;
+          sub.pos.y += (this.random() - 0.35) * slot.radius * 0.55;
+          sub.pos.z += (this.random() - 0.5) * slot.radius * 0.65;
+          sub.quat.copy(slot.quat);
+          sub.vel.copy(slot.vel).multiplyScalar(0.76);
+          sub.vel.x += (this.random() - 0.5) * 0.55;
+          sub.vel.y += 0.10 + this.random() * 0.18;
+          sub.vel.z += (this.random() - 0.5) * 0.55;
+          sub.angVel.set((this.random() - 0.5) * 5, (this.random() - 0.5) * 5, (this.random() - 0.5) * 5);
         }
       }
 
-      // Smooth 2-stage peel ramp: soft hinge/release over peelDuration -> full feather-light fall.
-      const peelT = slot.peelDuration > 1e-4 ? smoothstepRange(0, slot.peelDuration, slot.age) : 1;
-      const gravRamp = 0.22 + 0.78 * peelT;
+      // Stage 2: Smooth freefall with air drag & organic flutter (tangential release already gave exact initial momentum).
+      const postHingeAge = Math.max(0, slot.age - slot.hingeDuration);
+      const airRamp = slot.peelDuration > 1e-4 ? smoothstepRange(0, slot.peelDuration, postHingeAge) : 1;
       const dragFactor = Math.exp(-slot.drag * dt);
       slot.vel.multiplyScalar(dragFactor);
-      slot.vel.y -= slot.gravity * gravRamp * dt;
-      slot.vel.x += wind.x * slot.windFactor * peelT * dt;
-      slot.vel.z += wind.z * slot.windFactor * peelT * dt;
+      slot.vel.y -= slot.gravity * (0.72 + 0.28 * airRamp) * dt;
+      slot.vel.x += wind.x * slot.windFactor * (0.45 + 0.55 * airRamp) * dt;
+      slot.vel.z += wind.z * slot.windFactor * (0.45 + 0.55 * airRamp) * dt;
 
       if (slot.flutterAmp > 0.01) {
         const phase = slot.age * slot.flutterFreq + slot.flutterPhase;
-        const sway = slot.flutterAmp * peelT;
+        const sway = slot.flutterAmp * airRamp;
         slot.pos.x += (slot.vel.x + Math.sin(phase) * sway) * dt;
         slot.pos.y += (slot.vel.y + Math.sin(phase * 1.4) * sway * 0.22) * dt;
         slot.pos.z += (slot.vel.z + Math.cos(phase * 0.87) * sway) * dt;
@@ -1382,9 +1615,8 @@ export class AshSystem {
       slot.angVel.multiplyScalar(angDamp);
       const omega = Math.hypot(slot.angVel.x, slot.angVel.y, slot.angVel.z);
       if (omega > 1e-5) {
-        const spinScale = 0.55 + 0.45 * peelT;
         this.tmpAxis.set(slot.angVel.x / omega, slot.angVel.y / omega, slot.angVel.z / omega);
-        this.tmpDeltaQuat.setFromAxisAngle(this.tmpAxis, omega * spinScale * dt);
+        this.tmpDeltaQuat.setFromAxisAngle(this.tmpAxis, omega * dt);
         slot.quat.premultiply(this.tmpDeltaQuat);
       }
 
@@ -1421,6 +1653,9 @@ export class AshSystem {
     for (const slot of this.slots) {
       slot.active = false;
       slot.resting = false;
+      slot.hinging = false;
+      slot.hingeAge = 0;
+      slot.releaseSparkBurst = 0;
       slot.heat = 0;
     }
     this.syncAllInstances();

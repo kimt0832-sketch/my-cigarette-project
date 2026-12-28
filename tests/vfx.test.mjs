@@ -4,13 +4,19 @@ import { readFileSync } from 'node:fs';
 class Vector2 {
   constructor(x = 0, y = 0) { this.set(x, y); }
   set(x, y) { this.x = x; this.y = y; return this; }
+  copy(v) { return this.set(v.x, v.y); }
   lerp(v, t) { this.x += (v.x - this.x) * t; this.y += (v.y - this.y) * t; return this; }
 }
 class Vector3 {
   constructor(x = 0, y = 0, z = 0) { this.set(x, y, z); }
   set(x, y, z) { Object.assign(this, { x, y, z }); return this; }
   copy(v) { return this.set(v.x, v.y, v.z); }
+  clone() { return new Vector3(this.x, this.y, this.z); }
+  add(v) { this.x += v.x; this.y += v.y; this.z += v.z; return this; }
   multiplyScalar(s) { this.x *= s; this.y *= s; this.z *= s; return this; }
+  divideScalar(s) { return this.multiplyScalar(1 / s); }
+  subVectors(a, b) { return this.set(a.x - b.x, a.y - b.y, a.z - b.z); }
+  lerpVectors(a, b, t) { return this.set(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t); }
   addScaledVector(v, s) { this.x += v.x * s; this.y += v.y * s; this.z += v.z * s; return this; }
   applyMatrix4(m) {
     const e = m.elements ?? [1,0,0,0, 0,1,0,0, 0,0,1,0, m.x ?? 0, m.y ?? 0, m.z ?? 0, 1];
@@ -74,6 +80,7 @@ class Matrix4 {
     }
     return this;
   }
+  invert() { return this; }
 }
 class Euler { constructor(x = 0, y = 0, z = 0) { this.set(x, y, z); } set(x, y, z) { Object.assign(this, { x, y, z }); return this; } }
 class Quaternion {
@@ -102,6 +109,7 @@ class Attribute {
   getX(i) { return this.array[i * this.itemSize]; }
   getY(i) { return this.array[i * this.itemSize + 1]; }
   getZ(i) { return this.array[i * this.itemSize + 2]; }
+  setY(i, y) { this.array[i * this.itemSize + 1] = y; }
   setXYZ(i, x, y, z) { const o = i * this.itemSize; this.array[o] = x; this.array[o + 1] = y; this.array[o + 2] = z; }
   setUsage() { return this; }
 }
@@ -111,6 +119,11 @@ class Geometry {
   setAttribute(k, a) { this.attributes[k] = a; }
   setIndex(idx) { this.index = idx; }
   setDrawRange() {}
+  translate(dx, dy, dz) {
+    const p = this.attributes.position;
+    if (p) for (let i = 0; i < p.count; i++) p.setXYZ(i, p.getX(i) + dx, p.getY(i) + dy, p.getZ(i) + dz);
+    return this;
+  }
   computeVertexNormals() { this.normalsComputed = true; }
   dispose() { this.disposed = true; }
 }
@@ -122,13 +135,32 @@ function makePolyGeometry(radius) {
     radius * 0.6, radius * 0.6, radius * 0.5, -radius * 0.6, -radius * 0.6, -radius * 0.5, radius * 0.5, -radius * 0.6, radius * 0.6,
   ];
   g.setAttribute('position', new Attribute(new Float32Array(pts), 3));
+  g.setAttribute('uv', new Attribute(new Float32Array(18), 2));
   return g;
 }
 class Material { constructor(options) { Object.assign(this, options); } dispose() { this.disposed = true; } }
 class Group {
-  constructor() { this.children = []; this.parent = null; }
-  add(o) { o.parent = this; this.children.push(o); }
+  constructor() {
+    this.children = [];
+    this.parent = null;
+    this.position = new Vector3();
+    this.rotation = new Euler();
+    this.scale = new Vector3(1, 1, 1);
+    this.visible = true;
+    this.matrix = new Matrix4();
+    this.matrixWorld = new Matrix4();
+  }
+  add(...objs) { for (const o of objs) { o.parent = this; this.children.push(o); } }
+  remove(o) { this.children = this.children.filter(c => c !== o); if (o) o.parent = null; }
   removeFromParent() { this.parent = null; this.removed = true; }
+  updateMatrixWorld() { this.matrixWorld.makeTranslation(this.position.x, this.position.y, this.position.z); }
+  getWorldPosition(t = new Vector3()) { return t.copy(this.position); }
+}
+class PointLight extends Group {
+  constructor(color, intensity = 1, distance = 0, decay = 2) {
+    super();
+    Object.assign(this, { color, intensity, distance, decay });
+  }
 }
 class InstancedMesh extends Group {
   constructor(geometry, material, count) {
@@ -144,15 +176,22 @@ class InstancedMesh extends Group {
 class Points extends Group { constructor(geometry, material) { super(); Object.assign(this, { geometry, material }); } }
 class Mesh extends Group { constructor(geometry, material) { super(); Object.assign(this, { geometry, material }); } }
 class DataTexture { constructor(data, width, height) { Object.assign(this, { data, width, height }); } dispose() { this.disposed = true; } }
+class Data3DTexture { constructor(data, width, height, depth) { Object.assign(this, { data, width, height, depth }); } dispose() { this.disposed = true; } }
 const THREE = {
   Vector2, Vector3, Matrix4, Euler, Quaternion, BufferGeometry: Geometry, BufferAttribute: Attribute,
   InstancedBufferAttribute, ShaderMaterial: Material,
   IcosahedronGeometry: class extends Geometry { constructor(r = 0.1) { super(); this.attributes = makePolyGeometry(r).attributes; } },
   DodecahedronGeometry: class extends Geometry { constructor(r = 0.05) { super(); this.attributes = makePolyGeometry(r).attributes; } },
+  BoxGeometry: class extends Geometry { constructor() { super(); this.attributes = makePolyGeometry(0.1).attributes; } },
+  SphereGeometry: class extends Geometry { constructor(r = 0.15) { super(); this.attributes = makePolyGeometry(r).attributes; } },
+  CylinderGeometry: class extends Geometry { constructor(rt = 1, rb = 1, h = 1) { super(); this.attributes = makePolyGeometry(Math.max(rt, rb, h * 0.5)).attributes; } },
+  PlaneGeometry: class extends Geometry { constructor() { super(); this.attributes = makePolyGeometry(0.5).attributes; } },
+  PointLight,
   MeshStandardMaterial: Material, InstancedMesh, Mesh,
-  MeshBasicMaterial: Material, DataTexture, RGBAFormat: 1023, UnsignedByteType: 1009, RepeatWrapping: 1000,
+  MeshBasicMaterial: Material, DataTexture, Data3DTexture, RGBAFormat: 1023, UnsignedByteType: 1009, RepeatWrapping: 1000, ClampToEdgeWrapping: 1001,
   LinearFilter: 1006, NoColorSpace: '', SRGBColorSpace: 'srgb', Color: class {}, Points, Group, DynamicDrawUsage: 1,
-  NormalBlending: 1, AdditiveBlending: 2, DoubleSide: 2,
+  NormalBlending: 1, AdditiveBlending: 2, CustomBlending: 5, AddEquation: 100, OneFactor: 201, OneMinusSrcAlphaFactor: 205,
+  FrontSide: 0, BackSide: 1, DoubleSide: 2,
   MathUtils: { clamp: (v, lo, hi) => Math.min(hi, Math.max(lo, v)), smoothstep: (v, lo, hi) => { const t = Math.min(1, Math.max(0, (v - lo) / (hi - lo))); return t * t * (3 - 2 * t); } },
 };
 const SimplexNoise = class { noise(x, y) { return Math.sin(x * 0.37 + y * 0.81); } };
@@ -238,7 +277,12 @@ function load(file, name) {
   )(THREE, SimplexNoise, { smokeDensity: 5, windStrength: 0.5 }, BatchedRenderer, ParticleSystem, RenderMode, ApplyForce, Bezier, CircleEmitter, ColorOverLife, ConstantColor, ConstantValue, EmitterMode, Gradient, IntervalValue, Noise, PiecewiseBezier, SizeOverLife, QUARKS.Vector3, QUARKS.Vector4);
 }
 const SmokeSystem = load('../smoke.js', 'SmokeSystem');
-const scene = { type: 'Scene', add(o) { if (o && typeof o === 'object') o.parent = this; } };
+const scene = {
+  type: 'Scene',
+  children: [],
+  add(o) { if (o && typeof o === 'object') { o.parent = this; this.children.push(o); } },
+  remove(o) { this.children = this.children.filter(c => c !== o); if (o) o.parent = null; },
+};
 function smokeAt(fps, seconds) {
   const smoke = new SmokeSystem(scene);
   smoke.windRandomState = 123;
@@ -533,7 +577,7 @@ async function sparksAt(fps) {
   const seenPhases = [];
   const spawnBurst = sparks.spawnBurst.bind(sparks);
   sparks.spawnBurst = () => { count++; spawnBurst(); };
-  for (let i = 0; i < 12 * fps; i++) {
+  for (let i = 0; i < 24 * fps; i++) {
     sparks.update(1 / fps, wind);
     seenPhases.push(sparks.phaseRate);
   }
@@ -541,8 +585,8 @@ async function sparksAt(fps) {
 }
 const s30 = await sparksAt(30), s60 = await sparksAt(60);
 assert.equal(s30.count, s60.count, 'Random emission events must be per second across phases');
-assert.ok(s30.count >= 2, 'Must emit intermittent bursts over 12s');
-assert.ok(s30.seenPhases.some(r => r < 0.3) && s30.seenPhases.some(r => r > 0.4), 'Spark intensity must alternate between quiet pauses and active crackles');
+assert.ok(s30.count >= 2 && s30.count <= 20, `Idle sparks must be intermittent and restrained over 24s (got ${s30.count})`);
+assert.ok(s30.seenPhases.includes(0) && s30.seenPhases.some(r => r > 0.4), 'Spark intensity must include zero-rate sleep pauses and mild active pops');
 
 const sparks = new SparkSystem(scene, emitter, { random: rng(9) });
 await sparks.ready;
@@ -791,11 +835,17 @@ ash.setStyle('eroded');
 ash.setBurnProgress(0.08);
 const primaryPiece = ash.slots.find(s => s.active && s.kind === 'eroded');
 assert.ok(primaryPiece, 'p=0.08 in eroded style must spawn eroded ash piece');
+assert.equal(primaryPiece.hinging, true, 'Freshly fractured ash must start in Stage-1 cohesive hinge phase on tip');
 ash.setGroundY(-3);
 const yStart = primaryPiece.pos.y;
 const strongWind = new Vector3(1.5, 0, -0.8);
-for (let i = 0; i < 6; i++) ash.update(0.05, strongWind);
-assert.ok(primaryPiece.pos.y < yStart, 'Falling ash must descend under -Y gravity');
+// Step 1 (~50ms): still hinging downward around bottom seam pivot without popping!
+ash.update(0.05, strongWind);
+assert.equal(primaryPiece.hinging, true, 'Primary ash piece must stay hinged during initial 50ms crack opening');
+assert.ok(primaryPiece.pos.y < yStart, 'Hinging ash piece must smoothly pivot downward around bottom seam');
+for (let i = 0; i < 5; i++) ash.update(0.05, strongWind);
+assert.equal(primaryPiece.hinging, false, 'Ash piece must snap cleanly from hinge into freefall by 300ms');
+assert.ok(primaryPiece.pos.y < yStart - 0.05, 'Falling ash must descend under -Y gravity');
 for (let i = 0; i < 60; i++) ash.update(0.05, strongWind);
 assert.equal(primaryPiece.resting, true, 'Ash hitting groundY must come to rest');
 assert.ok(Math.abs(primaryPiece.pos.y - (-3 + primaryPiece.radius)) < 1e-6, 'Resting ash must sit at groundY + radius');
@@ -821,11 +871,15 @@ ashSparks.spawnBurst();
 const spanSpark = ashSparks.particleSystem.particles[0];
 assert.ok(spanSpark && spanSpark.position.y > 0.06, `ashSpan sparks must distribute along attached ash column (got y=${spanSpark?.position.y})`);
 const beforeAshBurst = ashSparks.particleSystem.particles.length;
-const emitted = ashSparks.spawnFromAsh(new Vector3(2, -1, 0.5), 3);
-assert.equal(emitted, 3, 'spawnFromAsh must emit requested sparks from ash position');
-assert.equal(ashSparks.particleSystem.particles.length, beforeAshBurst + 3);
+const emitted = ashSparks.spawnFromAsh(new Vector3(2, -1, 0.5), 8);
+assert.equal(emitted, 8, 'spawnFromAsh must emit high-energy fracture spark bursts up to 14');
+assert.equal(ashSparks.particleSystem.particles.length, beforeAshBurst + 8);
+const ashBurstParticles = ashSparks.particleSystem.particles.slice(beforeAshBurst);
+assert.ok(ashBurstParticles.every(p => p._isAshBurst === true), 'Ash-originated sparks must carry _isAshBurst boost flag');
+const avgAshSpeed = ashBurstParticles.reduce((acc, p) => acc + Math.hypot(p.velocity.x, p.velocity.y, p.velocity.z), 0) / ashBurstParticles.length;
+assert.ok(avgAshSpeed > 1.8, `Ash fracture sparks must eject widely & fast (got avgSpeed=${avgAshSpeed.toFixed(2)})`);
 const sparkLight = ashSparks.getSparkLightState(new Vector3());
-assert.ok(sparkLight.intensity > 0.5, 'Active ash sparks must produce positive spark light intensity');
+assert.ok(sparkLight.intensity > 1.5, 'Active ash fracture burst must produce bright spark light flash');
 ash.setSparkLight(sparkLight.position, sparkLight.intensity);
 assert.ok(ash.uniforms.uSparkLightIntensity.value > 0.5, 'AshSystem must receive live spark light intensity');
 ashSparks.dispose();
@@ -857,4 +911,121 @@ assert.equal(ash.group.removed, true);
 assert.ok(savedGeos.every(g => g.disposed), 'All ash geometries must be disposed');
 assert.equal(ash.material.disposed, true);
 
-console.log('vfx: wind, frame-rate-independent events, 4 variants, 0.30-0.80s life, world space, heat/burn coupling, disposal, load failure and 4 organic spark-coupled ash styles passed');
+// (l) MatchLighterSystem (Pre-lit Draggable Match -> Spatial Proximity Scorch -> Full Ignition & Auto-Withdraw -> Reset)
+const { IGNITION_STATE, MatchLighterSystem } = load('../match.js', '{ IGNITION_STATE, MatchLighterSystem }');
+const match = new MatchLighterSystem(scene, { seed: 42 });
+const tipWorld = new Vector3(0, 0, 0);
+
+// 1. Starts UNLIT with pre-lit match visible & ready beside cigarette, zero scorch/ignition/smokeDrive
+const s0 = match.getSnapshot();
+assert.equal(s0.state, IGNITION_STATE.UNLIT);
+assert.equal(s0.isLit, false);
+assert.equal(s0.scorchProgress, 0);
+assert.equal(s0.ignitionProgress, 0);
+assert.equal(s0.smokeDrive, 0);
+assert.equal(match.group.visible, true, 'Pre-lit match must be visible & ready to drag at startup');
+assert.ok(Array.isArray(match.dragTargets) && match.dragTargets.length >= 2, 'Match must expose raycastable dragTargets');
+match.update(1 / 60, { tipWorldPos: tipWorld, wind });
+assert.ok(match.flameLight.intensity > 1.0, 'Pre-lit match flame light must be active at startup');
+
+// 1b. Ornstein-Uhlenbeck puffing/surge dynamics vary flame height & surge organically over 3 seconds
+const heightSamples = [];
+const surgeSamples = [];
+for (let i = 0; i < 180; i++) {
+  const sn = match.update(1 / 60, { tipWorldPos: tipWorld, wind });
+  heightSamples.push(sn.flameHeightMult);
+  surgeSamples.push(sn.flameSurge);
+}
+assert.ok(Math.max(...heightSamples) - Math.min(...heightSamples) > 0.08, 'OU puffing dynamics must modulate flame height organically');
+assert.ok(Math.max(...surgeSamples) - Math.min(...surgeSamples) > 0.12, 'OU surge dynamics must modulate flame strength organically');
+
+// 2. Drag match close to cigarette tip briefly (~0.65s), then drag away -> persistent scorch without latching LIT
+match.setDragging(true);
+match.setWorldPosition(new Vector3(0.06, -1.30, 0.04));
+for (let i = 0; i < 40; i++) match.update(1 / 60, { tipWorldPos: tipWorld, wind });
+assert.equal(match.getSnapshot().isContacting, true, 'Dragging flame belly near tip must trigger proximity contact');
+match.setWorldPosition(new Vector3(3.2, -2.0, 0.3));
+match.setDragging(false);
+for (let i = 0; i < 180; i++) match.update(1 / 60, { tipWorldPos: tipWorld, wind });
+const afterTap = match.getSnapshot();
+assert.equal(afterTap.isLit, false, 'Short drag near tip must NOT ignite cigarette to LIT');
+assert.equal(afterTap.state, IGNITION_STATE.SCORCHING, 'Short drag must leave persistent SCORCHING state');
+assert.ok(afterTap.scorchProgress > 0.15, `Persistent scorch must survive pulling match away (got ${afterTap.scorchProgress})`);
+assert.equal(afterTap.ignitionProgress, 0, 'Transient ignition progress must cool back to 0 when moved away');
+assert.equal(match.group.visible, true, 'Match must remain lit & draggable until cigarette ignites');
+
+// 3. Drag match back under tip (or hold Space) for ~2.0s -> latches LIT, auto-withdraws & extinguishes match
+match.setDragging(true);
+match.setWorldPosition(new Vector3(0.05, -1.30, 0.02));
+for (let i = 0; i < 120; i++) match.update(1 / 60, { tipWorldPos: tipWorld, wind });
+const litSnap = match.getSnapshot();
+assert.equal(litSnap.state, IGNITION_STATE.LIT, 'Sustained proximity must transition cleanly into LIT');
+assert.equal(litSnap.isLit, true);
+assert.equal(litSnap.ignitionProgress, 1);
+assert.equal(litSnap.smokeDrive, 1);
+assert.equal(match.isDragging, false, 'Latching LIT must release drag cleanly');
+for (let i = 0; i < 180; i++) match.update(1 / 60, { tipWorldPos: tipWorld, wind });
+assert.equal(match.group.visible, false, 'Match must auto-withdraw and hide after latching LIT');
+assert.equal(match.flameLight.parent, scene, 'Match flameLight must stay mounted on scene so hiding group never drops NUM_POINT_LIGHTS');
+assert.equal(match.flameLight.visible, true, 'Match flameLight must stay visible (intensity=0) to prevent shader recompile freeze');
+assert.equal(match.flameLight.intensity, 0, 'Match PointLight must extinguish after stowing');
+
+// 4. Reset restores pristine UNLIT cigarette & brings pre-lit matchstick back to ready pose
+match.reset();
+const resetSnap = match.getSnapshot();
+assert.equal(resetSnap.state, IGNITION_STATE.UNLIT);
+assert.equal(resetSnap.scorchProgress, 0);
+assert.equal(resetSnap.ignitionProgress, 0);
+assert.equal(resetSnap.smokeDrive, 0);
+assert.equal(match.group.visible, true, 'reset() must bring pre-lit match back for fresh cigarette');
+
+// 5. NaN / non-positive dt safety & full GPU resource disposal
+match.update(NaN, { tipWorldPos: tipWorld, wind });
+match.update(0, { tipWorldPos: tipWorld, wind });
+match.update(-0.5, { tipWorldPos: tipWorld, wind });
+assert.equal(match.state, IGNITION_STATE.UNLIT);
+match.dispose();
+assert.equal(match.grabGeo.disposed, true);
+assert.equal(match.flameGrabGeo.disposed, true);
+assert.equal(match.coreGeo.disposed, true);
+assert.equal(match.compositeGeo.disposed, true);
+assert.equal(match.compositeMat.disposed, true);
+assert.equal(match.sparkGeo.disposed, true);
+assert.equal(match.flameAtlas.disposed, true);
+assert.equal(match.woodTexture.disposed, true);
+assert.equal(match.headTexture.disposed, true);
+assert.equal(match.headEmissiveTexture.disposed, true);
+
+// 5b. Option A render cache guards: safe no-op without WebGLRenderTarget & matrixWorld sync
+const matchOptA = new MatchLighterSystem(scene, { seed: 7 });
+assert.equal(matchOptA.renderFlamePass(null, null), false, 'renderFlamePass must safely no-op without renderer');
+matchOptA.compositeFlame(null);
+matchOptA.update(1 / 60, { tipWorldPos: tipWorld, wind, camera: { position: new Vector3(0, 0, 15) } });
+assert.equal(matchOptA.coreMat.uniforms.uSteps.value, 18, 'Overview camera distance must drop raymarch steps to 18');
+matchOptA.update(1 / 60, { tipWorldPos: tipWorld, wind, camera: { position: new Vector3(2.15, -1.2, 2.5) } });
+assert.equal(matchOptA.coreMat.uniforms.uSteps.value, 28, 'Extreme macro camera distance must use 28 raymarch steps');
+matchOptA.dispose();
+
+// 6. SmokeSystem independent ignitionLevel + clearActiveParticles + zero-idle visibility skip + cigarette.js hooks
+const smokeIg = new SmokeSystem(scene);
+smokeIg.setOxygenLevel(1.0);
+smokeIg.setIgnitionLevel(0);
+assert.equal(smokeIg.getHeatFactor(), 0, 'ignitionLevel=0 must zero smoke heatFactor without mutating oxygenLevel');
+assert.equal(smokeIg.getEmissionFactor(), 0, 'ignitionLevel=0 must zero smoke emissionFactor');
+assert.equal(smokeIg.oxygenLevel, 1.0, 'setIgnitionLevel must NOT overwrite user oxygenLevel');
+smokeIg.clearActiveParticles();
+assert.equal(smokeIg.density, 0, 'clearActiveParticles must zero active density');
+assert.equal(smokeIg.points.visible, false, 'clearActiveParticles must hide idle smoke mesh to skip GPU uploads');
+assert.ok(smokeIg.dormant.every(v => v === 1), 'clearActiveParticles must mark all particle slots dormant');
+smokeIg.update(1 / 60);
+assert.equal(smokeIg.points.visible, false, 'Idle smoke update with 0 alive particles must keep mesh hidden');
+smokeIg.setIgnitionLevel(1.0);
+smokeIg.update(1 / 60);
+assert.equal(smokeIg.points.visible, true, 'Active smoke emission must re-show smoke mesh');
+assert.ok(smokeIg.getHeatFactor() > 0.9, 'Restoring ignitionLevel=1 must restore heatFactor');
+smokeIg.dispose();
+
+assert.ok(cigCode.includes('group.setIgnitionState'), 'cigarette.js must expose setIgnitionState hook');
+assert.ok(cigCode.includes('group.getPhysicalTipWorldPosition'), 'cigarette.js must expose getPhysicalTipWorldPosition hook');
+
+console.log('vfx: wind, frame-rate-independent events, 4 variants, 0.30-0.80s life, world space, heat/burn coupling, disposal, load failure, 4 organic spark-coupled ash styles and match ignition passed');

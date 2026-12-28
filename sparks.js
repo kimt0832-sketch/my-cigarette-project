@@ -35,6 +35,8 @@ class EmberSparkBehavior {
     this.wind = wind;
     this.tipNormal = tipNormal;
     this.time = 0;
+    this.ashBurstActive = false;
+    this.ashBurstVelHint = null;
   }
 
   initialize(particle) {
@@ -42,11 +44,32 @@ class EmberSparkBehavior {
     const range = this.frameRanges[variantIdx];
     particle._emberRange = range;
     particle.uvTile = range[0];
-
-    const falling = this.random() < 0.35;
-    particle._emberExtraGravity = falling ? 1.25 + this.random() * 0.45 : 0.45 + this.random() * 0.25;
     particle._emberSeed = this.random();
     particle._emberSpin = (this.random() - 0.5) * 2.0;
+
+    if (this.ashBurstActive) {
+      // High-energy fracture burst when ash breaks/falls: brighter, larger, wider & much farther ejection!
+      particle._isAshBurst = true;
+      particle._emberExtraGravity = 0.55 + this.random() * 0.45;
+      particle.life = Math.min(0.80, Math.max(0.50, particle.life * 1.35));
+      if (typeof particle.size === 'number') {
+        particle.size *= 1.24 + this.random() * 0.34;
+      }
+      const theta = this.random() * Math.PI * 2;
+      const radialSpd = 1.65 + this.random() * 2.35;
+      const upBurst = this.random() < 0.65
+        ? 0.55 + this.random() * 1.45
+        : -0.20 - this.random() * 0.95;
+      particle.velocity.x = Math.cos(theta) * radialSpd + (this.ashBurstVelHint?.x ?? 0) * 0.35;
+      particle.velocity.y = upBurst + (this.ashBurstVelHint?.y ?? 0) * 0.25;
+      particle.velocity.z = Math.sin(theta) * radialSpd + (this.ashBurstVelHint?.z ?? 0) * 0.35;
+      particle.velocity.addScaledVector(this.tipNormal, 0.55 + this.random() * 0.95);
+      return;
+    }
+
+    particle._isAshBurst = false;
+    const falling = this.random() < 0.35;
+    particle._emberExtraGravity = falling ? 1.25 + this.random() * 0.45 : 0.45 + this.random() * 0.25;
 
     if (falling) {
       particle.velocity.addScaledVector(this.tipNormal, 0.35 + this.random() * 0.65);
@@ -86,7 +109,7 @@ class EmberSparkBehavior {
     const h0 = Math.sin(Math.floor(tick) * 127.1 + seed * 311.7) * 43758.5453;
     const h1 = Math.sin((Math.floor(tick) + 1) * 127.1 + seed * 311.7) * 43758.5453;
     const pulse = (h0 - Math.floor(h0)) * (1 - smooth) + (h1 - Math.floor(h1)) * smooth;
-    const gain = 0.78 + 0.42 * pulse;
+    const gain = (0.78 + 0.42 * pulse) * (particle._isAshBurst ? 1.75 : 1.0);
     particle.color.x *= gain;
     particle.color.y *= gain;
     particle.color.z *= gain;
@@ -108,7 +131,7 @@ export class SparkSystem {
     this.radius = radius;
     this.random = random;
     this.ashSpan = Boolean(ashSpan);
-    this.baseRate = 1.8;
+    this.baseRate = 0.52;
     this.heatFactor = 1;
     this.burnProgress = 0;
     this.nextPhase();
@@ -265,21 +288,21 @@ export class SparkSystem {
 
   nextPhase() {
     const u = this.random();
-    if (u < 0.45) {
-      // Quiet pause: occasional single stray spark.
-      this.phaseRate = 0.08 + this.random() * 0.14;
-      this.phaseTimer = 1.4 + this.random() * 2.2;
+    if (u < 0.54) {
+      // True sleep / quiet dwell: zero idle sparks so combustion breathes naturally instead of sparking nonstop.
+      this.phaseRate = 0;
+      this.phaseTimer = 2.4 + this.random() * 3.2;
       this.phaseMaxBurst = 1;
-    } else if (u < 0.83) {
-      // Steady gentle embers.
-      this.phaseRate = 0.45 + this.random() * 0.4;
-      this.phaseTimer = 1.2 + this.random() * 1.4;
-      this.phaseMaxBurst = 2;
+    } else if (u < 0.86) {
+      // Sparse single stray ember pop.
+      this.phaseRate = 0.24 + this.random() * 0.24;
+      this.phaseTimer = 1.0 + this.random() * 1.3;
+      this.phaseMaxBurst = 1;
     } else {
-      // Brief crackling flurry.
-      this.phaseRate = 1.4 + this.random() * 0.7;
-      this.phaseTimer = 0.5 + this.random() * 0.8;
-      this.phaseMaxBurst = 3;
+      // Short mild crackle (still restrained vs dramatic ash-fall bursts).
+      this.phaseRate = 0.58 + this.random() * 0.34;
+      this.phaseTimer = 0.45 + this.random() * 0.65;
+      this.phaseMaxBurst = 2;
     }
   }
 
@@ -306,8 +329,9 @@ export class SparkSystem {
   setHeatFactor(heat) {
     if (!Number.isFinite(heat)) return;
     this.heatFactor = Math.min(2, Math.max(0, heat));
-    if (this.heatFactor > 0.01 && !Number.isFinite(this.wait)) {
-      this.wait = this.nextWait();
+    if (this.heatFactor > 0.01) {
+      const next = this.nextWait();
+      this.wait = Number.isFinite(this.wait) ? Math.min(this.wait, next) : next;
     }
   }
 
@@ -361,8 +385,8 @@ export class SparkSystem {
     this.sparkFlashIntensity = Math.min(1.8, this.sparkFlashIntensity + 0.35 + count * 0.12);
   }
 
-  // Emit sparks directly from a breaking or falling hot ash piece in world space.
-  spawnFromAsh(worldPos, count = 2, _velocityHint = null) {
+  // Emit bright, wide-flying sparks directly from a breaking or falling hot ash piece in world space.
+  spawnFromAsh(worldPos, count = 7, velocityHint = null) {
     if (
       this.disposed ||
       !this.loaded ||
@@ -375,20 +399,31 @@ export class SparkSystem {
     ) {
       return 0;
     }
-    const n = Math.min(6, Math.max(1, Math.round(count)));
+    const n = Math.min(14, Math.max(1, Math.round(count)));
     this.ashBurstMatrix.makeTranslation(worldPos.x, worldPos.y, worldPos.z);
-    // Compact radius scale (0.28) so sparks pop right out of the ash piece itself.
-    const s = 0.28;
+    // Wider fracture seam radius (0.44) + high-energy radial impulse via ashBurstActive!
+    const s = 0.44;
     const e = this.ashBurstMatrix.elements;
     e[0] = s; e[5] = s; e[10] = s;
     this.particleSystem.normalMatrix?.getNormalMatrix?.(this.ashBurstMatrix);
-    this.particleSystem.spawn(n, this.particleSystem.emissionState, this.ashBurstMatrix);
+    if (this.sparkBehavior) {
+      this.sparkBehavior.ashBurstActive = true;
+      this.sparkBehavior.ashBurstVelHint = velocityHint;
+    }
+    try {
+      this.particleSystem.spawn(n, this.particleSystem.emissionState, this.ashBurstMatrix);
+    } finally {
+      if (this.sparkBehavior) {
+        this.sparkBehavior.ashBurstActive = false;
+        this.sparkBehavior.ashBurstVelHint = null;
+      }
+    }
     this.lastFlashPos.copy(worldPos);
-    this.sparkFlashIntensity = Math.min(2.2, this.sparkFlashIntensity + 0.55 + n * 0.18);
+    this.sparkFlashIntensity = Math.min(3.4, this.sparkFlashIntensity + 1.15 + n * 0.22);
     return n;
   }
 
-  // Returns live flickering spark light position + intensity so ash catches spark glow.
+  // Returns live flickering spark light position + intensity so ash catches bright spark glow.
   getSparkLightState(targetPos = new THREE.Vector3()) {
     const particles = this.particleSystem?.particles;
     let sumX = 0;
@@ -400,10 +435,11 @@ export class SparkSystem {
         const life = Math.max(p.life || 0.5, 1e-4);
         const rem = Math.max(0, 1 - (p.age || 0) / life);
         if (rem <= 0 || !p.position) continue;
-        sumX += p.position.x * rem;
-        sumY += p.position.y * rem;
-        sumZ += p.position.z * rem;
-        weight += rem;
+        const boost = p._isAshBurst ? 1.8 : 1.0;
+        sumX += p.position.x * rem * boost;
+        sumY += p.position.y * rem * boost;
+        sumZ += p.position.z * rem * boost;
+        weight += rem * boost;
       }
     }
     const flash = this.sparkFlashIntensity;
@@ -411,7 +447,7 @@ export class SparkSystem {
       targetPos.set(sumX / weight, sumY / weight, sumZ / weight);
       return {
         position: targetPos,
-        intensity: Math.min(2.2, weight * 0.42 + flash),
+        intensity: Math.min(3.4, weight * 0.45 + flash),
       };
     }
     targetPos.copy(this.lastFlashPos);
@@ -462,8 +498,8 @@ export class SparkSystem {
     }
   }
 
-  reset() {
-    this.heatFactor = 1;
+  reset(initialHeat = 1) {
+    this.heatFactor = Number.isFinite(initialHeat) ? Math.min(2, Math.max(0, initialHeat)) : 1;
     this.burnProgress = 0;
     this.tipOverride = null;
     this.sparkFlashIntensity = 0;

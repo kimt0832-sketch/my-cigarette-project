@@ -177,6 +177,7 @@ export class SmokeSystem {
     this.windSpreadDeg = 180;
     this.oxygenLevel = 1.0;
     this.burnProgress = 0.0;
+    this.ignitionLevel = 1.0;
     this.heatFactor = 1.0;
     this.emissionFactor = 1.0;
     this.windDilution = 1.0;
@@ -595,10 +596,16 @@ export class SmokeSystem {
     const oxygenDrive = o <= 1 ? o * o : 1 + 0.55 * (o - 1);
     const fan = 1 + (0.35 * vEff) / (0.5 + vEff);
     const burnFactor = this.burnProgress >= 0.999 ? 0 : Math.max(0, 1 - this.burnProgress * 0.85);
-    this.heatFactor = THREE.MathUtils.clamp(oxygenDrive * fan * burnFactor, 0, 2);
+    const ig = this.ignitionLevel;
+    this.windDilution = 1 / (1 + 0.22 * v);
+    if (ig <= 0.001) {
+      this.heatFactor = 0;
+      this.emissionFactor = 0;
+      return;
+    }
+    this.heatFactor = THREE.MathUtils.clamp(oxygenDrive * fan * burnFactor * ig, 0, 2);
     const smolderYield = o < 1 ? 1 + 0.45 * (1 - o) : 1;
     this.emissionFactor = THREE.MathUtils.clamp(this.heatFactor * smolderYield, 0, 1.85);
-    this.windDilution = 1 / (1 + 0.22 * v);
   }
 
   getEffectiveDensityTarget() {
@@ -886,8 +893,10 @@ export class SmokeSystem {
 
     const response = 1 - Math.exp(-dt * 3);
     const epsilon = 0.08;
+    let anyAlive = false;
     for (let i = 0; i < this.activeLimit; i++) {
       if (this.dormant[i]) continue;
+      anyAlive = true;
       const previousAge = this.ages[i];
       this.ages[i] += dt;
       if (this.ages[i] < 0) {
@@ -1094,11 +1103,15 @@ export class SmokeSystem {
         0.74,
       );
     }
-    this.geometry.attributes.position.needsUpdate = true;
-    this.geometry.attributes.particleVelocity.needsUpdate = true;
-    this.geometry.attributes.particleSize.needsUpdate = true;
-    this.geometry.attributes.particleOpacity.needsUpdate = true;
-    this.geometry.attributes.particleErode.needsUpdate = true;
+    const activeNow = anyAlive || targetCount > 0;
+    this.points.visible = activeNow;
+    if (activeNow) {
+      this.geometry.attributes.position.needsUpdate = true;
+      this.geometry.attributes.particleVelocity.needsUpdate = true;
+      this.geometry.attributes.particleSize.needsUpdate = true;
+      this.geometry.attributes.particleOpacity.needsUpdate = true;
+      this.geometry.attributes.particleErode.needsUpdate = true;
+    }
   }
 
   // Radius range in scene units, clamped to 0.04–2.5.
@@ -1199,6 +1212,29 @@ export class SmokeSystem {
     this.updateCombustion();
   }
 
+  // Independent ignition multiplier in [0, 1] (0 = unlit cigarette, 1 = fully lit).
+  setIgnitionLevel(level) {
+    if (!Number.isFinite(level)) return;
+    this.ignitionLevel = THREE.MathUtils.clamp(level, 0, 1);
+    this.updateCombustion();
+  }
+
+  // Immediately clear all living particles without changing oxygen/density settings.
+  clearActiveParticles() {
+    this.hasSpawnedOnce = false;
+    this.spawnTravelAccum = 0;
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      this.retireSlot(i);
+    }
+    this.density = 0;
+    this.points.visible = false;
+    this.geometry.attributes.position.needsUpdate = true;
+    this.geometry.attributes.particleVelocity.needsUpdate = true;
+    this.geometry.attributes.particleSize.needsUpdate = true;
+    this.geometry.attributes.particleOpacity.needsUpdate = true;
+    this.geometry.attributes.particleErode.needsUpdate = true;
+  }
+
   attachAshSystem(ashSystem) {
     this.ashSystem = ashSystem ?? null;
   }
@@ -1218,6 +1254,7 @@ export class SmokeSystem {
     }
     const target = this.getEffectiveDensityTarget();
     this.density = target;
+    this.points.visible = target > 0;
     for (let i = 0; i < target; i++) {
       this.resetParticle(i, this.random() * 4.8);
     }
@@ -1316,6 +1353,7 @@ export class SmokeSystem {
     }
     const target = this.getEffectiveDensityTarget();
     this.density = target;
+    this.points.visible = target > 0;
     if (hi > this.activeLimit) {
       for (let i = this.activeLimit; i < hi; i++) {
         this.retireSlot(i);

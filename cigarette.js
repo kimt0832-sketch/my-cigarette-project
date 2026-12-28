@@ -49,6 +49,91 @@ function buildAshPlugGeometry(R) {
   return geo;
 }
 
+/**
+ * Build ONE single seamless 64x96 pristine unlit cigarette barrel (x ∈ [-8.4, 0.0])
+ * reusing the GLB's own 2048² PBR cork & clean white paper UV strip (zero seam, zero pre-burnt geometry/texture):
+ * - x ∈ [-8.40, -1.67]: exact linear GLB UV strip u ∈ [0.992, 0.494] (cork filter + seam + clean paper)
+ * - x ∈ [-1.67,  0.00]: C0-continuous reflection back into clean unburnt paper u ∈ [0.494, 0.618]
+ * - Slight +0.008 tipping-paper lip step over the cork filter section (x < -5.80)
+ */
+function buildPristineCigaretteGeometries(R, totalLen = 8.4) {
+  const radialSegs = 64;
+  const axialSegs = 96;
+  const barrelGeo = new THREE.CylinderGeometry(R, R, totalLen, radialSegs, axialSegs, true);
+  // Rotate so cylinder axis lies along +X, spanning x ∈ [-totalLen, 0.0]
+  barrelGeo.rotateZ(-Math.PI / 2);
+  barrelGeo.translate(-totalLen * 0.5, 0, 0);
+
+  const pos = barrelGeo.attributes.position;
+  const uv = barrelGeo.attributes.uv;
+  const cleanPivotX = -1.67;
+  const uButt = 0.992;
+  const uPivot = 0.494;
+  const slope = (uButt - uPivot) / (totalLen + cleanPivotX); // ~0.0740 per scene unit
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+
+    // Subtle real-world tipping-paper thickness step (+0.008) over cork filter (x < -5.78)
+    const corkStep = clamp((-5.74 - x) / 0.08, 0, 1);
+    const smoothCork = corkStep * corkStep * (3 - 2 * corkStep);
+    if (smoothCork > 0) {
+      const s = 1 + (0.008 / Math.max(0.1, R)) * smoothCork;
+      y *= s;
+      z *= s;
+      pos.setXYZ(i, x, y, z);
+    }
+
+    // Continuous GLB PBR UV mapping (u along length, v around circumference in [0.730, 0.988])
+    const glbU = x <= cleanPivotX
+      ? uButt - (x + totalLen) * slope
+      : uPivot + (x - cleanPivotX) * slope;
+    const rawCirc = uv.getX(i);
+    const glbV = 0.732 + rawCirc * 0.254;
+    uv.setXY(i, glbU, glbV);
+  }
+  barrelGeo.computeVertexNormals();
+
+  // Fibrous cellulose-acetate filter butt cap at x = -totalLen (reuses GLB's own butt cap UV island)
+  const buttGeo = new THREE.CircleGeometry(R + 0.008, radialSegs);
+  const bUv = buttGeo.attributes.uv;
+  for (let i = 0; i < bUv.count; i++) {
+    const ux = (bUv.getX(i) - 0.5) * 2;
+    const uy = (bUv.getY(i) - 0.5) * 2;
+    bUv.setXY(i, 0.617 + ux * 0.185, 0.463 + uy * 0.145);
+  }
+  buttGeo.rotateY(-Math.PI / 2);
+  buttGeo.translate(-totalLen, 0, 0);
+  buttGeo.computeVertexNormals();
+
+  // Thin physical front paper wall rim at x = 0.0
+  const rimGeo = new THREE.RingGeometry(R * 0.935, R, radialSegs, 1);
+  const rUv = rimGeo.attributes.uv;
+  for (let i = 0; i < rUv.count; i++) {
+    rUv.setXY(i, 0.618, 0.855);
+  }
+  rimGeo.rotateY(Math.PI / 2);
+  rimGeo.computeVertexNormals();
+
+  // Slightly recessed dense shredded-tobacco cut face at x = -0.012
+  const tobaccoGeo = new THREE.CircleGeometry(R * 0.955, 48);
+  const tPos = tobaccoGeo.attributes.position;
+  for (let i = 0; i < tPos.count; i++) {
+    const lx = tPos.getX(i), ly = tPos.getY(i);
+    const n = noise3(lx * 24 + 3.1, ly * 24 - 1.7, 5.4);
+    const rNorm = Math.hypot(lx, ly) / Math.max(1e-4, R * 0.955);
+    const recess = (1.0 - rNorm * rNorm) * 0.014;
+    tPos.setZ(i, (n - 0.5) * 0.024 - recess);
+  }
+  tobaccoGeo.rotateY(Math.PI / 2);
+  tobaccoGeo.translate(-0.012, 0, 0);
+  tobaccoGeo.computeVertexNormals();
+
+  return { barrelGeo, buttGeo, rimGeo, tobaccoGeo };
+}
+
 export function createCigarette() {
   const C = CIGARETTE;
   const group = new THREE.Group();
@@ -67,18 +152,30 @@ export function createCigarette() {
     uAshTipX: { value: 0.12 },
     uGlowIntensity: { value: 1.0 },
     uTime: { value: 0.0 },
+    uIgnition: { value: 1.0 },
+    uScorch: { value: 0.0 },
+    uFlameHeat: { value: 0.0 },
+    uFlameDir: { value: new THREE.Vector3(0, -1, 0) },
     uInvGroupMatrix: { value: new THREE.Matrix4() },
     uGroupMatrix: { value: new THREE.Matrix4() },
   };
 
-  const applyAshBurnShader = (material, isCapOnly = false) => {
-    material.customProgramCacheKey = () => (isCapOnly ? 'ash-cap-shader' : 'cig-body-shader');
+  const applyAshBurnShader = (material, mode = 'body') => {
+    const isCapOnly = mode === 'cap';
+    const isTobaccoFace = mode === 'tobacco';
+    material.customProgramCacheKey = () => (
+      isCapOnly ? 'ash-cap-shader' : isTobaccoFace ? 'cig-tobacco-face-shader' : 'cig-body-shader'
+    );
 
     material.onBeforeCompile = (shader) => {
       shader.uniforms.uBurnX = burnUniforms.uBurnX;
       shader.uniforms.uAshTipX = burnUniforms.uAshTipX;
       shader.uniforms.uGlowIntensity = burnUniforms.uGlowIntensity;
       shader.uniforms.uTime = burnUniforms.uTime;
+      shader.uniforms.uIgnition = burnUniforms.uIgnition;
+      shader.uniforms.uScorch = burnUniforms.uScorch;
+      shader.uniforms.uFlameHeat = burnUniforms.uFlameHeat;
+      shader.uniforms.uFlameDir = burnUniforms.uFlameDir;
       shader.uniforms.uInvGroupMatrix = burnUniforms.uInvGroupMatrix;
       shader.uniforms.uGroupMatrix = burnUniforms.uGroupMatrix;
 
@@ -87,6 +184,7 @@ export function createCigarette() {
           '#include <common>',
           `#include <common>
            uniform float uBurnX;
+           uniform float uIgnition;
            uniform mat4 uInvGroupMatrix;
            uniform mat4 uGroupMatrix;
            varying vec3 vCigPos;
@@ -103,8 +201,8 @@ export function createCigarette() {
            vec4 wPos = modelMatrix * vec4(transformed, 1.0);
            vec3 cPos = (uInvGroupMatrix * wPos).xyz;
 
-           if (cPos.x > -5.58 && cPos.x < 0.25) {
-             float shrinkMask = smoothstep(uBurnX - 0.03, uBurnX + 0.12, cPos.x);
+           if (uIgnition > 0.015 && cPos.x > uBurnX - 0.10 && cPos.x > -5.58 && cPos.x < 0.25) {
+             float shrinkMask = smoothstep(uBurnX - 0.03, uBurnX + 0.12, cPos.x) * smoothstep(0.35, 0.95, uIgnition);
              float ashDist = max(0.0, cPos.x - uBurnX);
              float wobble = (vHash(floor(cPos * 22.0)) - 0.5) * 0.035 * shrinkMask;
 
@@ -126,6 +224,10 @@ export function createCigarette() {
            uniform float uAshTipX;
            uniform float uGlowIntensity;
            uniform float uTime;
+           uniform float uIgnition;
+           uniform float uScorch;
+           uniform float uFlameHeat;
+           uniform vec3 uFlameDir;
 
            float hash31(vec3 p) {
              p = fract(p * 0.1031);
@@ -157,25 +259,105 @@ export function createCigarette() {
         .replace(
           '#include <dithering_fragment>',
           `
+          ${isCapOnly || isTobaccoFace ? `
           vec3 nCoord = vCigPos * 16.0;
           float nBase = fbm(nCoord);
           float nDetail = noise3D(nCoord * 3.8);
+          ` : `
+          // Skip heavy 3D FBM + noise on unburnt cork filter & intact white paper (~85% fewer fragment hashes!)
+          bool inActiveZone = (vCigPos.x > uBurnX - 0.34 && uIgnition > 0.01) || (vCigPos.x > -0.68 && uScorch > 0.004) || (vCigPos.x > uAshTipX - 0.12);
+          vec3 nCoord = vCigPos * 16.0;
+          float nBase = inActiveZone ? fbm(nCoord) : 0.5;
+          float nDetail = inActiveZone ? noise3D(nCoord * 3.8) : 0.5;
+          `}
 
           ${isCapOnly ? '' : `
-          float jaggedTipX = uAshTipX + (nBase - 0.5) * 0.12 + (nDetail - 0.5) * 0.04;
-          if (vCigPos.x > jaggedTipX) {
-            discard;
+          if (vCigPos.x > uAshTipX - 0.12) {
+            float jaggedTipX = uAshTipX + (nBase - 0.5) * 0.12 + (nDetail - 0.5) * 0.04;
+            if (vCigPos.x > jaggedTipX) {
+              discard;
+            }
           }
           `}
 
-          if (vCigPos.x > -5.58) {
+          // Directional flame bias so scorching & charring follows whichever side the dragged match flame licks
+          vec2 radVec = vCigPos.yz;
+          float radLen = length(radVec);
+          vec2 radDir = radLen > 0.001 ? radVec / radLen : vec2(0.0, 0.0);
+          vec2 fDirYZ = length(uFlameDir.yz) > 0.001 ? normalize(uFlameDir.yz) : vec2(-1.0, 0.0);
+          float flameFacing = clamp(dot(radDir, fDirYZ) * 0.55 + 0.50, 0.0, 1.0);
+
+          ${isTobaccoFace ? `
+          // Raw shredded-tobacco cut face -> smoothly scorches -> ignites into cracked glowing ash face as uIgnition -> 1.0
+          vec3 tc = vCigPos * 22.0;
+          float strand1 = fbm(vec3(tc.y * 1.9 + tc.z * 0.8, tc.z * 0.55 - tc.y * 0.4, 2.3));
+          float strand2 = fbm(vec3(tc.z * 2.1 - tc.y * 0.9, tc.y * 0.65 + tc.z * 0.5, 9.7));
+          float shred = clamp(strand1 * 0.58 + strand2 * 0.42, 0.0, 1.0);
+          float pore = smoothstep(0.18, 0.62, noise3D(tc * 2.4));
+
+          vec3 darkLeaf = vec3(0.055, 0.025, 0.010);
+          vec3 midBurley = vec3(0.20, 0.105, 0.042);
+          vec3 goldVirginia = vec3(0.38, 0.22, 0.085);
+          vec3 tobCol = mix(darkLeaf, midBurley, smoothstep(0.22, 0.58, shred));
+          tobCol = mix(tobCol, goldVirginia, smoothstep(0.56, 0.86, shred));
+          tobCol *= (0.62 + 0.52 * pore);
+
+          float radNorm = clamp(radLen / 0.56, 0.0, 1.0);
+          float scorchField = clamp(uScorch * (0.68 + 0.60 * flameFacing + 0.24 * radNorm) + (shred - 0.5) * 0.24 - 0.10, 0.0, 1.0);
+          tobCol = mix(tobCol, vec3(0.022, 0.016, 0.014), smoothstep(0.16, 0.78, scorchField));
+
+          // Procedural cracked grey ash face + physically cooling ember glow:
+          // Bright right after ignition (near uBurnX), cools & darkens into matte grey ash as the ash column lengthens!
+          float crackNet1 = 1.0 - abs(fbm(nCoord * vec3(1.4, 2.8, 2.8)) - 0.5) * 2.0;
+          float crackNet2 = 1.0 - abs(noise3D(nCoord * vec3(3.2, 2.0, 2.0)) - 0.5) * 2.0;
+          float deepCrack = max(smoothstep(0.76, 0.96, crackNet1), smoothstep(0.80, 0.97, crackNet2));
+          float h1 = nBase * 0.6 + nDetail * 0.4;
+          float h2 = fbm(nCoord + vec3(0.08, 0.08, 0.0)) * 0.6 + noise3D((nCoord + vec3(0.08)) * 3.8) * 0.4;
+          float bumpLight = clamp(0.72 + (h1 - h2) * 3.4, 0.28, 1.32);
+          vec3 ashFace = mix(vec3(0.06, 0.06, 0.06), vec3(0.42, 0.41, 0.40), smoothstep(0.20, 0.80, h1)) * bumpLight;
+          ashFace = mix(ashFace, vec3(0.02, 0.02, 0.02), deepCrack * 0.90);
+
+          float distAheadOfBurn = max(0.0, vCigPos.x - uBurnX);
+          float capCool = smoothstep(0.46, 0.14, distAheadOfBurn);
+          float pulse = fbm(nCoord * 1.5 + vec3(uTime * 0.35));
+          float emberDrive = max(uFlameHeat * smoothstep(0.14, 0.82, uScorch), smoothstep(0.28, 0.92, uIgnition) * capCool);
+          float emberMask = smoothstep(0.32, 0.84, pulse * 0.60 + strand1 * 0.40 + flameFacing * 0.18) * emberDrive;
+          vec3 emberCol = mix(vec3(0.92, 0.12, 0.01), vec3(1.42, 0.56, 0.08), smoothstep(0.35, 0.85, emberMask));
+
+          vec3 baseRgb = mix(gl_FragColor.rgb * tobCol * 2.2, ashFace, smoothstep(0.60, 0.96, uIgnition));
+          float litGlow = smoothstep(0.55, 0.98, uIgnition) * capCool * smoothstep(0.46, 0.86, pulse) * (0.28 + uGlowIntensity * 0.68);
+          gl_FragColor.rgb = baseRgb + emberCol * max(emberMask * 1.05, litGlow);
+          ` : `
+          // Directional pre-ignition scorching & glowing veins directly on the pristine paper cylinder (0 overlays!)
+          if (vCigPos.x > -0.65 && uScorch > 0.004 && uIgnition < 0.995) {
+            float scorchReach = mix(0.0, 0.42, uScorch) * (0.58 + 0.68 * flameFacing);
+            float distFromTip = max(0.0, -vCigPos.x) + (nBase - 0.5) * 0.09 + (nDetail - 0.5) * 0.03;
+            float scorchAmt = (1.0 - smoothstep(scorchReach * 0.16, max(0.032, scorchReach), distFromTip)) * smoothstep(0.0, 0.16, uScorch);
+            float preFade = 1.0 - smoothstep(0.70, 0.99, uIgnition);
+
+            vec3 toastCol = gl_FragColor.rgb * vec3(0.60, 0.34, 0.13);
+            vec3 charCol = vec3(0.025, 0.02, 0.02);
+            vec3 scCol = mix(gl_FragColor.rgb, toastCol, smoothstep(0.04, 0.45, scorchAmt));
+            scCol = mix(scCol, charCol, smoothstep(0.42, 0.86, scorchAmt));
+
+            float pulsePre = fbm(nCoord * 1.5 + vec3(uTime * 0.35));
+            float tipHeat = (1.0 - smoothstep(0.0, 0.25, distFromTip)) * max(uFlameHeat * smoothstep(0.18, 0.84, uScorch), smoothstep(0.28, 0.88, uIgnition));
+            float hotVeinPre = smoothstep(0.28, 0.82, pulsePre * 0.6 + nDetail * 0.4);
+            vec3 preFire = mix(vec3(0.85, 0.10, 0.01), vec3(1.45, 0.60, 0.08), hotVeinPre);
+            scCol += preFire * tipHeat * (0.45 + 0.70 * flameFacing) * (0.45 + 0.80 * hotVeinPre);
+
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, scCol, preFade);
+          }
+
+          if (vCigPos.x > -5.58 && uIgnition > 0.02) {
             float crackNet1 = 1.0 - abs(fbm(nCoord * vec3(1.4, 2.8, 2.8)) - 0.5) * 2.0;
             float crackNet2 = 1.0 - abs(noise3D(nCoord * vec3(3.2, 2.0, 2.0)) - 0.5) * 2.0;
             float deepCrack = max(smoothstep(0.76, 0.96, crackNet1), smoothstep(0.80, 0.97, crackNet2));
 
             float emberPulse = fbm(nCoord * 1.6 + vec3(uTime * 0.22));
             float jaggedBurnX = uBurnX + (nBase - 0.5) * 0.15 + (nDetail - 0.5) * 0.05;
-            float d = ${isCapOnly ? '0.25' : 'vCigPos.x - jaggedBurnX'};
+            float d = ${isCapOnly ? 'max(0.04, vCigPos.x - jaggedBurnX)' : 'vCigPos.x - jaggedBurnX'};
+            float litBlend = smoothstep(0.38, 0.96, uIgnition);
 
             if (d > 0.025) {
               float h1 = nBase * 0.6 + nDetail * 0.4;
@@ -192,10 +374,10 @@ export function createCigarette() {
 
               ashCol = mix(ashCol, vec3(0.02, 0.02, 0.02), deepCrack * 0.88);
 
-              float innerHeat = smoothstep(0.26, 0.025, d) * smoothstep(0.52, 0.85, emberPulse) * uGlowIntensity;
+              float innerHeat = smoothstep(0.26, 0.025, d) * smoothstep(0.52, 0.85, emberPulse) * uGlowIntensity * uIgnition;
               vec3 deepGlow = vec3(0.95, 0.15, 0.01) * innerHeat * 1.45;
 
-              gl_FragColor.rgb = ashCol + deepGlow;
+              gl_FragColor.rgb = mix(gl_FragColor.rgb, ashCol + deepGlow, litBlend);
             } 
             else if (d > -0.04) {
               float band = smoothstep(-0.04, -0.004, d) * smoothstep(0.045, 0.004, d);
@@ -206,16 +388,17 @@ export function createCigarette() {
               vec3 brightOrange = vec3(1.0, 0.44, 0.05);
 
               vec3 fireCol = mix(deepRed, brightOrange, hotVein);
-              vec3 emberZone = mix(charBlack, fireCol * (0.95 + uGlowIntensity * 0.85), hotVein);
-              gl_FragColor.rgb = mix(charBlack, emberZone, band);
+              vec3 emberZone = mix(charBlack, fireCol * (0.95 * uIgnition + uGlowIntensity * 0.85), hotVein);
+              gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(charBlack, emberZone, band), litBlend);
             } 
             else if (d > -0.17) {
               float scorch = smoothstep(-0.17, -0.04, d);
               vec3 brownPaper = gl_FragColor.rgb * vec3(0.66, 0.46, 0.25);
               vec3 sootBlack = vec3(0.025, 0.02, 0.02);
-              gl_FragColor.rgb = mix(brownPaper, sootBlack, pow(scorch, 1.5));
+              gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(brownPaper, sootBlack, pow(scorch, 1.5)), litBlend);
             }
           }
+          `}
           #include <dithering_fragment>`
         );
     };
@@ -226,11 +409,42 @@ export function createCigarette() {
     roughness: 0.96,
     metalness: 0.0,
   });
-  applyAshBurnShader(ashPlugMat, true);
+  applyAshBurnShader(ashPlugMat, 'cap');
 
   const ashPlugMesh = new THREE.Mesh(buildAshPlugGeometry(C.radius), ashPlugMat);
+  ashPlugMesh.name = 'AshPlugMesh';
   ashPlugMesh.visible = false;
   group.add(ashPlugMesh);
+
+  // Unified pristine 64x96 cigarette assembly (receives GLB's PBR cork & paper maps on load)
+  const pristineGroup = new THREE.Group();
+  pristineGroup.name = 'PristineCigaretteBody';
+  group.add(pristineGroup);
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.90,
+    metalness: 0.0,
+  });
+  applyAshBurnShader(bodyMat, 'body');
+
+  const tobaccoMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.96,
+    metalness: 0.0,
+  });
+  applyAshBurnShader(tobaccoMat, 'tobacco');
+
+  const initGeo = buildPristineCigaretteGeometries(C.radius, C.totalLength);
+  const barrelMesh = new THREE.Mesh(initGeo.barrelGeo, bodyMat);
+  barrelMesh.name = 'CigaretteBarrel';
+  const buttMesh = new THREE.Mesh(initGeo.buttGeo, bodyMat);
+  buttMesh.name = 'FilterButtCap';
+  const rimMesh = new THREE.Mesh(initGeo.rimGeo, bodyMat);
+  rimMesh.name = 'FrontPaperRim';
+  const tobaccoMesh = new THREE.Mesh(initGeo.tobaccoGeo, tobaccoMat);
+  tobaccoMesh.name = 'FrontTobaccoCap';
+  pristineGroup.add(barrelMesh, buttMesh, rimMesh, tobaccoMesh);
 
   const loader = new GLTFLoader();
   loader.load(
@@ -254,30 +468,47 @@ export function createCigarette() {
       rotBox.getSize(rotSize);
 
       const scaleFactor = C.totalLength / (rotSize.x || 1);
-      model.scale.setScalar(scaleFactor);
-
       const actualRadius = (rotSize.y * scaleFactor) * 0.5;
-      ashPlugMesh.geometry.dispose();
-      ashPlugMesh.geometry = buildAshPlugGeometry(actualRadius);
 
-      model.updateMatrixWorld(true);
-      const finalBox = new THREE.Box3().setFromObject(model);
-      const center = new THREE.Vector3();
-      finalBox.getCenter(center);
-
-      model.position.x -= finalBox.max.x;
-      model.position.y -= center.y;
-      model.position.z -= center.z;
-      model.updateMatrixWorld(true);
-
+      // Extract TV1's original GLB PBR textures (cork + ribbed paper albedo/normal/roughness) without baked burnt emissive
+      let sourceMat = null;
       model.traverse((child) => {
-        if (child.isMesh && child.material) {
-          const mats = Array.isArray(child.material) ? child.material : [child.material];
-          mats.forEach((m) => applyAshBurnShader(m, false));
+        if (child.isMesh && child.material && !sourceMat) {
+          sourceMat = Array.isArray(child.material) ? child.material[0] : child.material;
         }
       });
 
-      group.add(model);
+      if (sourceMat) {
+        bodyMat.map = sourceMat.map ?? null;
+        bodyMat.normalMap = sourceMat.normalMap ?? null;
+        bodyMat.roughnessMap = sourceMat.roughnessMap ?? null;
+        bodyMat.emissiveMap = null;
+        bodyMat.emissive.setHex(0x000000);
+        bodyMat.needsUpdate = true;
+      }
+
+      // Fit pristine 64x96 unified mesh & ash plug to exact GLB barrel radius (~0.580)
+      ashPlugMesh.geometry.dispose();
+      ashPlugMesh.geometry = buildAshPlugGeometry(actualRadius);
+
+      const fitted = buildPristineCigaretteGeometries(actualRadius, C.totalLength);
+      barrelMesh.geometry.dispose();
+      buttMesh.geometry.dispose();
+      rimMesh.geometry.dispose();
+      tobaccoMesh.geometry.dispose();
+      barrelMesh.geometry = fitted.barrelGeo;
+      buttMesh.geometry = fitted.buttGeo;
+      rimMesh.geometry = fitted.rimGeo;
+      tobaccoMesh.geometry = fitted.tobaccoGeo;
+
+      // Dispose unused pre-burned GLB low-poly geometry (textures remain referenced by bodyMat)
+      model.traverse((child) => {
+        if (child.isMesh) {
+          child.geometry?.dispose();
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          mats.forEach((m) => m?.dispose?.());
+        }
+      });
     },
     undefined,
     (err) => {
@@ -293,6 +524,9 @@ export function createCigarette() {
     burnSpeed: 0.01, // Mặc định 0.01 (tương đương 100 giây cháy hết điếu ở mức 1x)
     lastAshEmitProgress: 0.0,
     ashTipX: 0.12,
+    ignition: 1.0,
+    scorch: 0.0,
+    flameHeat: 0.0,
   };
 
   group.onAshFall = null;
@@ -302,7 +536,8 @@ export function createCigarette() {
   const tmp = new THREE.Color();
 
   const updateBurnState = () => {
-    const burnFrontX = -0.22 - state.burnProgress * 5.23;
+    const startX = -0.22 * state.ignition;
+    const burnFrontX = startX - state.burnProgress * 5.23;
     burnUniforms.uBurnX.value = burnFrontX;
     tipGroup.position.x = burnFrontX;
 
@@ -310,12 +545,15 @@ export function createCigarette() {
     const smoothTipX = Math.min(state.ashTipX, burnFrontX + maxAshLen);
     burnUniforms.uAshTipX.value = smoothTipX;
 
-    if (smoothTipX < 0.118) {
+    const showPlug = smoothTipX < 0.04 && state.ignition >= 0.88;
+    if (showPlug) {
       ashPlugMesh.visible = true;
       ashPlugMesh.position.x = smoothTipX - 0.08;
     } else {
       ashPlugMesh.visible = false;
     }
+    tobaccoMesh.visible = !showPlug;
+    rimMesh.visible = !showPlug && state.ignition < 0.92;
 
     if (state.burnProgress - state.lastAshEmitProgress >= 0.08) {
       state.lastAshEmitProgress = state.burnProgress;
@@ -327,6 +565,19 @@ export function createCigarette() {
 
   group.setGlowIntensity = (value) => {
     state.glow = clamp(Number(value) || 0, 0, 3);
+  };
+
+  group.setIgnitionState = (ignition = 1, scorch = 0, flameHeat = 0, flameDirLocal = null) => {
+    state.ignition = clamp(Number(ignition) || 0, 0, 1);
+    state.scorch = clamp(Number(scorch) || 0, 0, 1);
+    state.flameHeat = clamp(Number(flameHeat) || 0, 0, 1);
+    burnUniforms.uIgnition.value = state.ignition;
+    burnUniforms.uScorch.value = state.scorch;
+    burnUniforms.uFlameHeat.value = state.flameHeat;
+    if (flameDirLocal && Number.isFinite(flameDirLocal.y) && Number.isFinite(flameDirLocal.z)) {
+      burnUniforms.uFlameDir.value.copy(flameDirLocal);
+    }
+    updateBurnState();
   };
 
   group.setLiveBurn = (enabled) => {
@@ -357,6 +608,11 @@ export function createCigarette() {
     return tipGroup.getWorldPosition(target);
   };
 
+  group.getPhysicalTipWorldPosition = (target = new THREE.Vector3()) => {
+    group.updateWorldMatrix(true, false);
+    return target.set(0, 0, 0).applyMatrix4(group.matrixWorld);
+  };
+
   group.update = (dt = 1 / 60) => {
     state.t += dt;
     const t = state.t;
@@ -366,7 +622,7 @@ export function createCigarette() {
     burnUniforms.uGroupMatrix.value.copy(group.matrixWorld);
     burnUniforms.uInvGroupMatrix.value.copy(group.matrixWorld).invert();
 
-    if (state.isLiveBurning && state.burnProgress < 1.0 && state.burnSpeed > 0) {
+    if (state.isLiveBurning && state.ignition >= 0.99 && state.burnProgress < 1.0 && state.burnSpeed > 0) {
       state.burnProgress = Math.min(1.0, state.burnProgress + state.burnSpeed * dt);
       updateBurnState();
     }
@@ -378,11 +634,11 @@ export function createCigarette() {
 
     const pulse = 0.5 + 0.5 * Math.sin(t * 1.8);
     const f = 0.72 + 0.22 * pulse + 0.08 * Math.sin(t * 6.2);
-    const k = state.glow * f * burnoutFade;
+    const k = state.glow * f * burnoutFade * state.ignition;
 
     burnUniforms.uGlowIntensity.value = k;
 
-    if (burnoutFade <= 0.01) {
+    if (burnoutFade <= 0.01 || state.ignition <= 0.02) {
       light.intensity = 0;
     } else {
       tmp.copy(warm).lerp(hot, clamp(pulse, 0, 1));

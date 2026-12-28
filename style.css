@@ -69,3 +69,140 @@ body, html {
     width: 36px;
     min-width: 36px;
 }
+
+.ignite-hud {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    z-index: 20;
+    user-select: none;
+    -webkit-user-select: none;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+.ignite-hud[data-state="lit"] {
+    opacity: 0.72;
+}
+
+.ignite-status-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 11px;
+    border-radius: 999px;
+    background: rgba(14, 14, 18, 0.76);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    backdrop-filter: blur(8px);
+    color: rgba(242, 240, 236, 0.88);
+    font-size: 12px;
+    letter-spacing: 0.02em;
+}
+
+.ignite-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #8a8d96;
+    transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+
+.ignite-hud[data-state="scorching"] .ignite-dot {
+    background: #d9822b;
+    box-shadow: 0 0 8px rgba(217, 130, 43, 0.75);
+}
+
+.ignite-hud[data-state="igniting"] .ignite-dot {
+    background: #ff6b1a;
+    box-shadow: 0 0 10px rgba(255, 107, 26, 0.9);
+}
+
+.ignite-hud[data-state="lit"] .ignite-dot {
+    background: #ff4518;
+    box-shadow: 0 0 10px rgba(255, 69, 24, 0.85);
+}
+
+.ignite-btn {
+    position: relative;
+    overflow: hidden;
+    appearance: none;
+    border: 1px solid rgba(255, 180, 102, 0.32);
+    border-radius: 999px;
+    padding: 11px 22px;
+    min-width: 248px;
+    background: rgba(20, 18, 22, 0.86);
+    backdrop-filter: blur(10px);
+    color: #f6f2ea;
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: 0.015em;
+    cursor: pointer;
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    transition: transform 0.14s ease, border-color 0.2s ease, box-shadow 0.2s ease, opacity 0.25s ease;
+    touch-action: none;
+}
+
+.ignite-btn:hover:not(:disabled) {
+    border-color: rgba(255, 168, 76, 0.65);
+    box-shadow: 0 10px 30px rgba(255, 110, 30, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.ignite-btn.is-holding {
+    transform: scale(0.975);
+    border-color: rgba(255, 148, 52, 0.92);
+    box-shadow: 0 0 26px rgba(255, 112, 24, 0.42), inset 0 1px 0 rgba(255, 240, 200, 0.2);
+}
+
+.ignite-btn:disabled {
+    cursor: default;
+    opacity: 0;
+    pointer-events: none;
+    height: 0;
+    padding: 0 22px;
+    border-width: 0;
+    margin-top: -8px;
+}
+
+.ignite-scorch-bar,
+.ignite-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 0%;
+    pointer-events: none;
+}
+
+.ignite-scorch-bar {
+    background: linear-gradient(90deg, rgba(145, 76, 26, 0.36), rgba(188, 96, 30, 0.44));
+    transition: width 0.08s linear;
+}
+
+.ignite-fill {
+    background: linear-gradient(90deg, rgba(235, 88, 16, 0.55), rgba(255, 164, 46, 0.78));
+    transition: width 0.05s linear;
+}
+
+.ignite-btn-label {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.ignite-btn-label kbd {
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    color: rgba(255, 245, 232, 0.92);
+}
