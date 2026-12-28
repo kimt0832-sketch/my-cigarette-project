@@ -437,21 +437,21 @@ function createAshMaterial(uniforms) {
 
          float h1 = nBase * 0.6 + nDetail * 0.4;
          float h2 = fbm(nCoord + vec3(0.08, 0.08, 0.0)) * 0.6 + noise3D((nCoord + vec3(0.08)) * 3.8) * 0.4;
-         float bumpLight = clamp(0.74 + (h1 - h2) * 3.4, 0.30, 1.32);
+         float bumpLight = clamp(0.90 + (h1 - h2) * 2.8, 0.50, 1.35);
 
-         // Match cigarette.js matte charcoal-grey ash palette 1:1 so detaching chunks never flash bright copper!
-         vec3 ashDark = vec3(0.06, 0.06, 0.06);
-         vec3 ashMid = vec3(0.31, 0.31, 0.30);
-         vec3 ashLight = vec3(0.54, 0.53, 0.52);
+         // Match cigarette.js chalky light-grey / off-white ash palette 1:1 with dark charcoal cracks!
+         vec3 ashDark = vec3(0.32, 0.315, 0.31);
+         vec3 ashMid = vec3(0.68, 0.675, 0.66);
+         vec3 ashLight = vec3(0.95, 0.94, 0.91);
 
-         vec3 ashCol = mix(ashDark, ashMid, smoothstep(0.20, 0.60, h1));
-         ashCol = mix(ashCol, ashLight, smoothstep(0.62, 0.88, h1) * 0.85);
+         vec3 ashCol = mix(ashDark, ashMid, smoothstep(0.18, 0.50, h1));
+         ashCol = mix(ashCol, ashLight, smoothstep(0.44, 0.70, h1) * 0.90);
          ashCol *= bumpLight;
-         ashCol = mix(ashCol, vec3(0.02, 0.02, 0.02), deepCrack * 0.88);
+         ashCol = mix(ashCol, vec3(0.075, 0.075, 0.075), deepCrack * 0.68);
 
          vec3 N = normalize(vWorldNorm);
-         float keyDiff = clamp(0.58 + 0.44 * dot(N, normalize(vec3(0.38, 0.75, 0.54))), 0.36, 1.06);
-         float fillDiff = clamp(0.10 + 0.16 * dot(N, normalize(vec3(-0.6, 0.35, 0.7))), 0.0, 0.22);
+         float keyDiff = clamp(0.72 + 0.34 * dot(N, normalize(vec3(0.38, 0.75, 0.54))), 0.54, 1.08);
+         float fillDiff = clamp(0.14 + 0.14 * dot(N, normalize(vec3(-0.6, 0.35, 0.7))), 0.0, 0.24);
 
          // Subtle directional ember bounce strictly on faces pointing back toward the hot cigarette tip.
          vec3 toTip = uTipPos - vWorldPos;

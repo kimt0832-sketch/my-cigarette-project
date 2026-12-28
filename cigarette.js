@@ -313,9 +313,10 @@ export function createCigarette() {
           float deepCrack = max(smoothstep(0.76, 0.96, crackNet1), smoothstep(0.80, 0.97, crackNet2));
           float h1 = nBase * 0.6 + nDetail * 0.4;
           float h2 = fbm(nCoord + vec3(0.08, 0.08, 0.0)) * 0.6 + noise3D((nCoord + vec3(0.08)) * 3.8) * 0.4;
-          float bumpLight = clamp(0.72 + (h1 - h2) * 3.4, 0.28, 1.32);
-          vec3 ashFace = mix(vec3(0.06, 0.06, 0.06), vec3(0.42, 0.41, 0.40), smoothstep(0.20, 0.80, h1)) * bumpLight;
-          ashFace = mix(ashFace, vec3(0.02, 0.02, 0.02), deepCrack * 0.90);
+          float bumpLight = clamp(0.90 + (h1 - h2) * 2.8, 0.50, 1.35);
+          vec3 ashFace = mix(vec3(0.32, 0.315, 0.31), vec3(0.68, 0.675, 0.66), smoothstep(0.20, 0.52, h1));
+          ashFace = mix(ashFace, vec3(0.94, 0.93, 0.90), smoothstep(0.46, 0.72, h1) * 0.90) * bumpLight;
+          ashFace = mix(ashFace, vec3(0.075, 0.075, 0.075), deepCrack * 0.68);
 
           float distAheadOfBurn = max(0.0, vCigPos.x - uBurnX);
           float capCool = smoothstep(0.46, 0.14, distAheadOfBurn);
@@ -362,17 +363,19 @@ export function createCigarette() {
             if (d > 0.025) {
               float h1 = nBase * 0.6 + nDetail * 0.4;
               float h2 = fbm(nCoord + vec3(0.08, 0.08, 0.0)) * 0.6 + noise3D((nCoord + vec3(0.08)) * 3.8) * 0.4;
-              float bumpLight = clamp(0.72 + (h1 - h2) * 3.4, 0.28, 1.35);
+              float bumpLight = clamp(0.90 + (h1 - h2) * 2.8, 0.50, 1.35);
 
-              vec3 ashDark = vec3(0.06, 0.06, 0.06);
-              vec3 ashMid = vec3(0.32, 0.32, 0.31);
-              vec3 ashLight = vec3(0.56, 0.55, 0.54);
+              vec3 ashDark = vec3(0.32, 0.315, 0.31);
+              vec3 ashMid = vec3(0.68, 0.675, 0.66);
+              vec3 ashLight = vec3(0.95, 0.94, 0.91);
 
-              vec3 ashCol = mix(ashDark, ashMid, smoothstep(0.20, 0.60, h1));
-              ashCol = mix(ashCol, ashLight, smoothstep(0.62, 0.88, h1) * 0.85);
+              vec3 ashCol = mix(ashDark, ashMid, smoothstep(0.18, 0.50, h1));
+              ashCol = mix(ashCol, ashLight, smoothstep(0.44, 0.70, h1) * 0.90);
+              // Slight dark char right next to active ember ring, lightening quickly into chalky off-white ash!
+              ashCol *= mix(0.66, 1.0, smoothstep(0.025, 0.14, d));
               ashCol *= bumpLight;
 
-              ashCol = mix(ashCol, vec3(0.02, 0.02, 0.02), deepCrack * 0.88);
+              ashCol = mix(ashCol, vec3(0.075, 0.075, 0.075), deepCrack * 0.68);
 
               float innerHeat = smoothstep(0.26, 0.025, d) * smoothstep(0.52, 0.85, emberPulse) * uGlowIntensity * uIgnition;
               vec3 deepGlow = vec3(0.95, 0.15, 0.01) * innerHeat * 1.45;
