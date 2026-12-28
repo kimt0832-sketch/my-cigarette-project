@@ -853,7 +853,6 @@ export class AshSystem {
       .addScaledVector(this.tmpBasisY, (this.random() - 0.5) * 1.6);
 
     if (slot.releaseSparkBurst > 0 && this.onAshSpark && this.heatFactor > 0.05) {
-      this.onAshSpark(slot.pos, slot.releaseSparkBurst, slot.vel);
       slot.releaseSparkBurst = 0;
     }
   }
@@ -1062,8 +1061,7 @@ export class AshSystem {
           hingeDuration: baseHingeDur * (i === 0 ? 0.92 : 1.08),
           hingeMaxAngle: baseHingeAng * (i === 0 ? 1.0 : 1.12),
           crackSpread: 0.055 + this.random() * 0.03,
-          sparkBurst: i === 0 ? 5 : 0,
-          releaseSparkBurst: i === 0 ? 4 : 3,
+          sparkBurst: i === 0 ? 9 : 0,
         })) spawned++;
       }
       // Inner porous ash crumbs breaking out from beneath the cracked shell shards!
@@ -1145,8 +1143,7 @@ export class AshSystem {
         hingeDuration: baseHingeDur * 1.04,
         hingeMaxAngle: baseHingeAng,
         crackSpread: 0.04,
-        sparkBurst: 6,
-        releaseSparkBurst: 4,
+        sparkBurst: 10,
       })) spawned++;
 
       const subCount = 3 + Math.floor(this.random() * 3);
@@ -1176,7 +1173,6 @@ export class AshSystem {
           hingeDuration: baseHingeDur * (isUpper ? 0.76 + this.random() * 0.14 : 0.96 + this.random() * 0.16),
           hingeMaxAngle: baseHingeAng * (isUpper ? 0.92 : 1.08),
           crackSpread: 0.065 + this.random() * 0.035,
-          releaseSparkBurst: i < 2 ? 3 : 0,
         })) spawned++;
       }
       for (let i = 0; i < 3; i++) {
@@ -1229,8 +1225,7 @@ export class AshSystem {
         hingeDuration: baseHingeDur * 1.05,
         hingeMaxAngle: baseHingeAng * 1.05,
         crackSpread: 0.03,
-        sparkBurst: 6,
-        releaseSparkBurst: 4,
+        sparkBurst: 9,
       })) spawned++;
 
       const ang = this.random() * Math.PI * 2;
@@ -1255,7 +1250,6 @@ export class AshSystem {
         hingeDuration: baseHingeDur * 0.82,
         hingeMaxAngle: baseHingeAng * 0.92,
         crackSpread: 0.06,
-        releaseSparkBurst: 3,
       })) spawned++;
 
       // Secondary porous ash crumb shearing off the opposite side of the eroded tip!
@@ -1336,8 +1330,7 @@ export class AshSystem {
           hingeDuration: baseHingeDur * (0.48 + (1 - tierFrac) * 0.62),
           hingeMaxAngle: baseHingeAng * (0.65 + (1 - tierFrac) * 0.45),
           crackSpread: 0.065 + tierFrac * 0.04,
-          sparkBurst: i === 0 ? 5 : 0,
-          releaseSparkBurst: i === 1 ? 3 : 0,
+          sparkBurst: i === 0 ? 7 : 0,
         })) spawned++;
       }
     }
@@ -1519,17 +1512,6 @@ export class AshSystem {
       if (slot.age >= slot.maxLife || (this.groundY === null && slot.pos.y < this.emitterPosition.y - 14)) {
         slot.active = false;
         continue;
-      }
-
-      // Hot falling ash pieces shed bright trailing ember bursts mid-air while tumbling.
-      if (!slot.isFlake && slot.heat > 0.28 && slot.age < 0.95 && this.onAshSpark) {
-        slot.sparkTimer -= dt;
-        if (slot.sparkTimer <= 0) {
-          slot.sparkTimer = 0.16 + this.random() * 0.22;
-          if (this.random() < 0.68) {
-            this.onAshSpark(slot.pos, this.random() < 0.45 ? 3 : 2, slot.vel);
-          }
-        }
       }
 
       // Visible mid-air crumble: tumbling chunks shed a smaller jagged crumb + flake while slightly conserving parent volume!

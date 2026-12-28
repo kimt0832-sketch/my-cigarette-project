@@ -693,10 +693,11 @@ globalThis.fetch = originalFetch;
 const AshSystem = load('../ash.js', 'AshSystem');
 const tipEmitter = { matrixWorld: new Matrix4(), updateWorldMatrix() {} };
 let ashSparkEvents = 0;
+let ashSparkCalls = 0;
 let ashTrimStubs = [];
 const ash = new AshSystem(scene, tipEmitter, {
   random: rng(21),
-  onAshSpark: (_pos, count) => { ashSparkEvents += count; },
+  onAshSpark: (_pos, count) => { ashSparkCalls++; ashSparkEvents += count; },
   onAshDrop: ({ stub }) => { ashTrimStubs.push(stub); },
 });
 
@@ -757,13 +758,21 @@ assert.ok(smokeBurn.getEmissionFactor() > 0.5, 'SmokeSystem.reset() must restore
 assert.equal(ash.getStyle(), 'random', 'Default ash style must be true random across all 4 pools');
 const seenKinds = new Set();
 ashSparkEvents = 0;
+ashSparkCalls = 0;
 for (let i = 0; i < 24; i++) {
   ash.manualCooldown = 0;
   ash.triggerAshFall({ source: 'manual' });
   for (const s of ash.slots) if (s.active) seenKinds.add(s.kind);
 }
 assert.equal(seenKinds.size, 4, `Random ash mode must produce all 4 organic geometry kinds (got ${[...seenKinds].join(',')})`);
-assert.ok(ashSparkEvents >= 24, `Random ash drops must emit ash-originated sparks (got ${ashSparkEvents})`);
+assert.equal(ashSparkCalls, 24, `Each ash fracture must emit ONE single spark burst at detachment (got ${ashSparkCalls})`);
+assert.ok(ashSparkEvents >= 24 * 7, `Each single fracture burst must emit 7-10 bright sparks (got ${ashSparkEvents})`);
+// Verify ZERO extra sparks fire while ash chunks fall in mid-air over 1.2s!
+ashSparkCalls = 0;
+ashSparkEvents = 0;
+for (let i = 0; i < 24; i++) ash.update(0.05, wind);
+assert.equal(ashSparkCalls, 0, `Falling ash must NOT emit additional mid-air spark bursts (got ${ashSparkCalls})`);
+assert.equal(ashSparkEvents, 0, `Falling ash must NOT emit additional mid-air sparks (got ${ashSparkEvents})`);
 assert.equal(ashTrimStubs.length, 24, 'Each ash drop must notify onAshDrop with trim stub');
 assert.ok(ashTrimStubs.every(s => s >= 0.14 && s <= 0.68), 'Trim stub must stay inside valid cigarette ash bounds');
 assert.ok(cigCode.includes('group.trimAsh'), 'cigarette.js must expose minimal trimAsh hook');
