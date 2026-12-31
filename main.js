@@ -4,11 +4,16 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { DragControls } from 'three/addons/controls/DragControls.js';
 import { GUI } from 'lil-gui';
 
-import { CIGARETTE, createCigarette, setGlowIntensity } from './cigarette.js?v=gh-pages14';
-import { SmokeSystem } from './smoke.js?v=gh-pages14';
-import { SparkSystem } from './sparks.js?v=gh-pages14';
-import { AshSystem } from './ash.js?v=gh-pages14';
-import { IGNITION_STATE, MatchLighterSystem } from './match.js?v=gh-pages14';
+import { CIGARETTE, createCigarette, setGlowIntensity } from './cigarette.js?v=gh-pages20';
+import { SmokeSystem } from './smoke.js?v=gh-pages20';
+import { SparkSystem } from './sparks.js?v=gh-pages20';
+import { AshSystem } from './ash.js?v=gh-pages20';
+import { IGNITION_STATE, MatchLighterSystem } from './match.js?v=gh-pages21';
+import { CigaretteScorchSystem } from './scorch.js?v=gh-pages23';
+import { createAshtray, SCENE_LAYOUT } from './ashtray.js?v=gh-pages20';
+import { createRoomEnvironment } from './environment.js?v=gh-pages20';
+import { createBestRenderer } from './renderer-factory.js?v=gh-pages21';
+import { startCanvas2DFallback } from './fallback2d.js?v=gh-pages20';
 import { CONFIG } from './config.js';
 
 const STORAGE_KEY = 'smoke-settings-v1';
@@ -145,44 +150,135 @@ async function loadSavedSettings() {
 
 await loadSavedSettings();
 
-// KHỞI TẠO SCENE, CAMERA, RENDERER
+const API_LABELS = { webgpu: 'WebGPU', webgl2: 'WebGL2', canvas2d: 'Canvas 2D' };
+const API_CHOICES = { Auto: 'auto', WebGPU: 'webgpu', WebGL2: 'webgl2', 'Canvas 2D': '2d' };
+
+function reloadWithApi(apiKey) {
+    const url = new URL(window.location.href);
+    if (apiKey === 'auto') url.searchParams.delete('api');
+    else url.searchParams.set('api', apiKey);
+    window.location.href = url.toString();
+}
+
+function addGraphicsFolder(guiInstance, info) {
+    const gfxFolder = guiInstance.addFolder('Đồ hoạ');
+    const gfxState = {
+        api: API_LABELS[info.api] || info.api,
+        gpu: info.adapterName || 'Không xác định',
+        selectApi: info.requestedApi || 'auto',
+    };
+    gfxFolder.add(gfxState, 'api').name('API').disable();
+    gfxFolder.add(gfxState, 'gpu').name('GPU').disable();
+    gfxFolder.add(gfxState, 'selectApi', API_CHOICES)
+        .name('Chọn API')
+        .onChange(val => reloadWithApi(val));
+    gfxFolder.close();
+    return gfxFolder;
+}
+
+// KHỞI TẠO SCENE, CAMERA, RENDERER (WebGPU -> WebGL2 -> Canvas 2D Fallback)
 const container = document.getElementById('canvas-container');
+
+const gpuStatusBanner = document.createElement('div');
+gpuStatusBanner.id = 'gpu-status-banner';
+gpuStatusBanner.setAttribute('role', 'status');
+gpuStatusBanner.hidden = true;
+const gpuStatusText = document.createElement('span');
+gpuStatusText.textContent = 'Đang khôi phục GPU...';
+const gpuFallbackWebGlBtn = document.createElement('button');
+gpuFallbackWebGlBtn.type = 'button';
+gpuFallbackWebGlBtn.className = 'gpu-recovery-btn';
+gpuFallbackWebGlBtn.textContent = 'Dùng WebGL2';
+gpuFallbackWebGlBtn.hidden = true;
+gpuFallbackWebGlBtn.addEventListener('click', () => reloadWithApi('webgl2'));
+const gpuFallback2dBtn = document.createElement('button');
+gpuFallback2dBtn.type = 'button';
+gpuFallback2dBtn.className = 'gpu-recovery-btn';
+gpuFallback2dBtn.textContent = 'Dùng Canvas 2D';
+gpuFallback2dBtn.hidden = true;
+gpuFallback2dBtn.addEventListener('click', () => reloadWithApi('2d'));
+gpuStatusBanner.append(gpuStatusText, gpuFallbackWebGlBtn, gpuFallback2dBtn);
+document.body.appendChild(gpuStatusBanner);
+
+let isContextLost = false;
+let renderInfo = null;
+const onContextLost = () => {
+    isContextLost = true;
+    const isWebGpu = renderInfo?.api === 'webgpu';
+    gpuStatusText.textContent = isWebGpu
+        ? 'Mất kết nối thiết bị WebGPU — chọn chế độ dự phòng:'
+        : 'Đang khôi phục GPU...';
+    gpuFallbackWebGlBtn.hidden = !isWebGpu;
+    gpuFallback2dBtn.hidden = false;
+    gpuStatusBanner.hidden = false;
+};
+const onContextRestored = () => {
+    isContextLost = false;
+    gpuStatusBanner.hidden = true;
+};
+
+renderInfo = await createBestRenderer({
+    container,
+    onContextLost,
+    onContextRestored,
+});
+
+if (renderInfo.api === 'canvas2d') {
+    const params2d = normalizeSettings(CONFIG, CONFIG);
+    const burnState2d = { burnSpeed: initialBurnSpeed };
+    const fallbackSession = startCanvas2DFallback({
+        container,
+        params: params2d,
+        burnState: burnState2d,
+    });
+    const gui2d = new GUI({ title: 'ĐIỀU KHIỂN MÔ PHỎNG' });
+    const cig2d = gui2d.addFolder('Điếu thuốc');
+    cig2d.add(burnState2d, 'burnSpeed', 0, 1.5, 0.01).name('Tốc độ cháy');
+    cig2d.add(params2d, 'oxygenLevel', 0, 2, 0.05).name('Mức Oxy (O₂)');
+    cig2d.add({
+        reset: () => window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyR' })),
+    }, 'reset').name('Châm điếu mới');
+    const wind2d = gui2d.addFolder('Gió');
+    wind2d.add(params2d, 'windStrength', 0, 2, 0.05).name('Sức gió');
+    wind2d.add(params2d, 'windDirectionDeg', 0, 360, 5).name('Hướng thổi (°)');
+    addGraphicsFolder(gui2d, renderInfo);
+
+    window.addEventListener('pagehide', event => {
+        if (event.persisted) return;
+        fallbackSession.dispose();
+        renderInfo.cleanup?.();
+        gpuStatusBanner.remove();
+        gui2d.destroy();
+    });
+} else {
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0a0a0a);
 
 const camera = new THREE.PerspectiveCamera(
-    60, 
-    window.innerWidth / window.innerHeight, 
-    0.1, 
+    60,
+    window.innerWidth / window.innerHeight,
+    0.04,
     1000
 );
-camera.position.set(9.75, 5.85, 15.6);
+camera.position.set(8.2, 4.6, 13.8);
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-const maxPixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+const renderer = renderInfo.renderer;
+const maxPixelRatio = renderInfo.isSoftware ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5);
 let currentPixelRatio = maxPixelRatio;
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(currentPixelRatio);
-renderer.shadowMap.enabled = false;
+if (renderer.shadowMap) {
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+}
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
 container.appendChild(renderer.domElement);
 
-// ÁNH SÁNG ĐƠN GIẢN (TĂNG SÁNG & ĐÁNH ĐÈN RÕ ĐIẾU THUỐC + TÀN)
-const ambientLight = new THREE.AmbientLight(0xffffff, 1.35);
-scene.add(ambientLight);
-
-const dirLight = new THREE.DirectionalLight(0xfff8f0, 2.2);
-dirLight.position.set(5, 10, 9);
-scene.add(dirLight);
-
-const fillLight = new THREE.DirectionalLight(0xdce8ff, 0.95);
-fillLight.position.set(-7, 4, 8);
-scene.add(fillLight);
-
-const rimLight = new THREE.DirectionalLight(0xffffff, 0.85);
-rimLight.position.set(-4, 7, -9);
-scene.add(rimLight);
+// MÔI TRƯỜNG GIAN PHÒNG BLUR, MẶT BÀN GỖ ÓC CHÓ, ÁNH SÁNG ĐÈN BÀN & GẠT TÀN GỐM ĐÁ
+const roomEnv = createRoomEnvironment(scene, renderer, SCENE_LAYOUT, {
+    isSoftwareRenderer: renderInfo.isSoftware,
+});
+const ashtray = createAshtray(scene, SCENE_LAYOUT);
 
 const ashSparkLight = new THREE.PointLight(0xff7220, 0, 6.2, 1.8);
 scene.add(ashSparkLight);
@@ -190,10 +286,38 @@ scene.add(ashSparkLight);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.05;
+controls.enablePan = true;
+controls.target.set(-1.5, -0.35, 0);
+controls.maxPolarAngle = Math.PI * 0.485;
+controls.minDistance = 1.15;
+controls.maxDistance = 30.0;
+controls.update();
 
 // THÊM ĐỐI TƯỢNG TỪ TV1 VÀ TV2
 const cigaretteGroup = createCigarette();
 scene.add(cigaretteGroup);
+const scorchSystem = new CigaretteScorchSystem({ length: CIGARETTE.totalLength, radius: 0.58 });
+scorchSystem.attachToCigarette(cigaretteGroup);
+scorchSystem.syncCigaretteTextures(cigaretteGroup);
+
+let cigShadowsApplied = false;
+function syncCigaretteShadowsAndEmber() {
+    let foundGlbMesh = false;
+    scorchSystem.attachToCigarette(cigaretteGroup);
+    scorchSystem.syncCigaretteTextures(cigaretteGroup);
+    cigaretteGroup.traverse(obj => {
+        if (obj.isMesh) {
+            obj.castShadow = true;
+            obj.receiveShadow = false;
+            if (obj.parent !== cigaretteGroup) foundGlbMesh = true;
+        } else if (obj.isPointLight) {
+            obj.distance = 6.8;
+            obj.decay = 1.6;
+        }
+    });
+    if (foundGlbMesh) cigShadowsApplied = true;
+}
+syncCigaretteShadowsAndEmber();
 
 // Giữ nguyên cigarette.js của TV1: AshSystem làm nguồn rụng tàn duy nhất tránh rụng trùng.
 cigaretteGroup.onAshFall = null;
@@ -212,11 +336,16 @@ const sparkSystem = new SparkSystem(scene, emberEmitter, {
     ashSpan: true,
 });
 const matchSystem = new MatchLighterSystem(scene);
+if (renderInfo.isSoftware) {
+    matchSystem.setQualityTier?.('software');
+}
 // Smoothly ease ash-tip trimming over ~150ms in main.js so the tip peels back cleanly instead of popping in 1 frame.
 let trimAnim = null;
 const ashSystem = new AshSystem(scene, tipGroup ?? cigaretteGroup, {
     ashRadius: CIGARETTE.radius * 0.9 * 0.96,
-    onAshSpark: (pos, count, vel) => sparkSystem.spawnFromAsh(pos, count, vel),
+    onAshSpark: (pos, count, vel) => {
+        sparkSystem.spawnFromAsh(pos, count, vel);
+    },
     onAshDrop: ({ stub }) => {
         if (typeof cigaretteGroup.trimAsh !== 'function') return;
         // Clean 1:1 fracture handoff: immediately cleave cigarette ash at the exact seam where AshSystem's hinging tip begins!
@@ -225,20 +354,7 @@ const ashSystem = new AshSystem(scene, tipGroup ?? cigaretteGroup, {
     },
 });
 smokeSystem.attachAshSystem(ashSystem);
-sparkSystem.ready.then(() => {
-    // Pre-compile three.quarks spark shader during idle boot so first spark burst has 0 compile hitch.
-    const prevSparkVis = sparkSystem.batchRenderer.visible;
-    sparkSystem.batchRenderer.visible = true;
-    renderer.compile(scene, camera);
-    sparkSystem.batchRenderer.visible = prevSparkVis;
-}).catch(error => {
-    console.error('Tia lửa beanfx:', error);
-    const message = document.createElement('p');
-    message.setAttribute('role', 'alert');
-    message.textContent = 'Không tải được sprite tia lửa. Kiểm tra kết nối và thư mục assets/ember-spark.';
-    message.style.cssText = 'position:fixed;bottom:16px;left:16px;color:white;background:#411;padding:12px;z-index:10';
-    container.appendChild(message);
-});
+ashSystem.setAshtrayCollider(ashtray.collider);
 const emitterPos = new THREE.Vector3();
 const physTipPos = new THREE.Vector3();
 const smokeEmitterPos = new THREE.Vector3();
@@ -248,10 +364,18 @@ const colliderB = new THREE.Vector3();
 const sparkLightPos = new THREE.Vector3();
 const flameDirLocal = new THREE.Vector3();
 const invCigQuat = new THREE.Quaternion();
-const cigOccludeA = new THREE.Vector3();
-const cigOccludeB = new THREE.Vector3();
-const cigCapsuleCtx = { a: cigOccludeA, b: cigOccludeB, radius: 0.585 };
+const cigFullA = new THREE.Vector3();
+const cigFullB = new THREE.Vector3();
+const cigFullCapsule = { a: cigFullA, b: cigFullB, radius: 0.585 };
 const ashPlugMesh = cigaretteGroup.children.find(c => c?.isMesh) ?? null;
+
+function syncCigFullCapsule() {
+    const frontX = matchSystem.getSnapshot().isLit
+        ? Math.min(0, tipGroup ? tipGroup.position.x : -0.22)
+        : 0.0;
+    cigFullA.set(Math.max(-CIGARETTE.totalLength + 0.58, frontX), 0, 0).applyMatrix4(cigaretteGroup.matrixWorld);
+    cigFullB.set(-CIGARETTE.totalLength, 0, 0).applyMatrix4(cigaretteGroup.matrixWorld);
+}
 
 // 2. KÉO DI CHUYỂN QUE DIÊM CHÁY SẴN TRONG KHÔNG GIAN 3D (ƯU TIÊN TRƯỚC DRAG/ORBIT)
 let isDragging = false;
@@ -268,6 +392,17 @@ const matchDragHit = new THREE.Vector3();
 const matchDragProjected = new THREE.Vector3();
 const matchDragOffset = new THREE.Vector3();
 const matchCamNormal = new THREE.Vector3();
+const cigAxisWorld = new THREE.Vector3();
+
+function updateMatchDragPlane() {
+    camera.getWorldDirection(matchCamNormal);
+    cigAxisWorld.set(1, 0, 0).transformDirection(cigaretteGroup.matrixWorld);
+    const axisDot = matchCamNormal.dot(cigAxisWorld);
+    if (Math.abs(axisDot) < 0.92) {
+        matchCamNormal.addScaledVector(cigAxisWorld, -axisDot).normalize();
+    }
+    matchDragPlane.setFromNormalAndCoplanarPoint(matchCamNormal, physTipPos);
+}
 
 function updateMatchPointerNdc(event) {
     const rect = renderer.domElement.getBoundingClientRect();
@@ -287,7 +422,7 @@ function endMatchDrag() {
 
 const onMatchPointerDown = (event) => {
     if (event.button !== undefined && event.button !== 0) return;
-    if (matchSystem.getSnapshot().isLit || !matchSystem.group.visible) return;
+    if (!matchSystem.group.visible) return;
     updateMatchPointerNdc(event);
     matchRaycaster.setFromCamera(matchPointerNdc, camera);
     const hits = matchRaycaster.intersectObjects(matchSystem.dragTargets, false);
@@ -298,11 +433,11 @@ const onMatchPointerDown = (event) => {
     isDraggingMatch = true;
     matchDragPointerId = event.pointerId;
 
-    // Drag along camera-facing plane passing right through cigarette tip so 2D screen alignment matches 3D depth!
+    // Drag along plane containing cigarette world X-axis so 3/4 default view glides along entire barrel (tip -> paper -> filter)!
     cigaretteGroup.updateMatrixWorld();
     cigaretteGroup.getPhysicalTipWorldPosition?.(physTipPos);
-    camera.getWorldDirection(matchCamNormal);
-    matchDragPlane.setFromNormalAndCoplanarPoint(matchCamNormal, physTipPos);
+    syncCigFullCapsule();
+    updateMatchDragPlane();
     if (matchRaycaster.ray.intersectPlane(matchDragPlane, matchDragHit)) {
         matchDragPlane.projectPoint(matchSystem.group.position, matchDragProjected);
         matchDragOffset.copy(matchDragProjected).sub(matchDragHit);
@@ -321,15 +456,15 @@ const onMatchPointerMove = (event) => {
         if (matchDragPointerId !== null && event.pointerId !== matchDragPointerId) return;
         updateMatchPointerNdc(event);
         matchRaycaster.setFromCamera(matchPointerNdc, camera);
-        camera.getWorldDirection(matchCamNormal);
-        matchDragPlane.setFromNormalAndCoplanarPoint(matchCamNormal, physTipPos);
+        updateMatchDragPlane();
         if (matchRaycaster.ray.intersectPlane(matchDragPlane, matchDragHit)) {
             matchDragHit.add(matchDragOffset);
-            matchSystem.setWorldPosition(matchDragHit);
+            matchDragHit.y = Math.max(SCENE_LAYOUT.rimY + 0.05, matchDragHit.y);
+            matchSystem.setWorldPosition(matchDragHit, cigFullCapsule);
         }
         return;
     }
-    if (isDragging || matchSystem.getSnapshot().isLit || !matchSystem.group.visible) {
+    if (isDragging || !matchSystem.group.visible) {
         if (isHoveringMatch) {
             isHoveringMatch = false;
             if (!isDragging) document.body.style.cursor = 'auto';
@@ -346,7 +481,7 @@ const onMatchPointerMove = (event) => {
 function flushMatchHoverRaycast() {
     if (!hoverDirty || isDraggingMatch || isDragging) return;
     hoverDirty = false;
-    if (matchSystem.getSnapshot().isLit || !matchSystem.group.visible) {
+    if (!matchSystem.group.visible) {
         if (isHoveringMatch) {
             isHoveringMatch = false;
             document.body.style.cursor = 'auto';
@@ -383,6 +518,10 @@ dragControls.addEventListener('dragstart', () => {
     isDragging = true;
     controls.enabled = false;
     document.body.style.cursor = 'grabbing';
+});
+
+dragControls.addEventListener('drag', () => {
+    cigaretteGroup.position.y = Math.max(-0.02, cigaretteGroup.position.y);
 });
 
 dragControls.addEventListener('dragend', () => {
@@ -489,20 +628,25 @@ const cigActions = {
         cigaretteGroup.setLiveBurn?.(false);
         cigaretteGroup.setBurnSpeed?.(0);
         cigaretteGroup.setIgnitionState?.(0, 0, 0);
+        scorchSystem.reset();
         smokeSystem.setIgnitionLevel(0);
         smokeSystem.reset();
         smokeSystem.clearActiveParticles();
         sparkSystem.reset(0);
-        ashSystem.reset();
+        ashSystem.reset({ keepSettled: true });
         ashSystem.setBurnSpeed(0);
         flickCtrl?.disable();
         syncGlow(0);
         updateIgniteHud(matchSystem.getSnapshot());
     },
+    emptyAshtray: () => {
+        ashSystem.clearSettledAsh();
+    },
 };
 flickCtrl = cigFolder.add(cigActions, 'flickAsh').name('Gạt tàn');
 flickCtrl.disable();
 cigFolder.add(cigActions, 'resetCigarette').name('Châm điếu mới');
+cigFolder.add(cigActions, 'emptyAshtray').name('Dọn gạt tàn');
 
 // DRAG-MATCH / HOLD-SPACE FLOATING HUD
 const igniteHud = document.createElement('div');
@@ -775,6 +919,7 @@ const presetActions = {
 saveController = gui.add(presetActions, 'saveJson').name('Lưu JSON');
 copyLinkController = gui.add(presetActions, 'copyPresetLink').name('Copy link cấu hình');
 gui.add(presetActions, 'resetDefaults').name('Khôi phục mặc định');
+addGraphicsFolder(gui, renderInfo);
 
 // Tự động lưu mọi thay đổi thanh trượt/checkbox vào localStorage (bỏ qua các nút hành động).
 gui.onChange((ev) => {
@@ -795,15 +940,29 @@ ashSystem.setBurnSpeed(0);
 syncGlow(0);
 updateIgniteHud(matchSystem.getSnapshot());
 
-// Pre-compile ALL scene shaders (including initially-hidden ashPlugMesh & smoke points) at boot
-// so first smoke emission & first Gạt tàn have ZERO synchronous shader-compile freeze frames!
+// Pre-compile ALL scene shaders asynchronously (WebGPURenderer + TSL) at boot
+// so first smoke emission, first spark burst, first Gạt tàn & first ashtray deposit have ZERO shader-compile freeze frames!
 const prevSmokeVis = smokeSystem.points.visible;
+const prevSparkVis = sparkSystem.batchRenderer.visible;
 const prevPlugVis = ashPlugMesh ? ashPlugMesh.visible : false;
+const prevBedVis = ashtray.collider.bedMesh.visible;
 smokeSystem.points.visible = true;
+sparkSystem.batchRenderer.visible = true;
 if (ashPlugMesh) ashPlugMesh.visible = true;
-renderer.compile(scene, camera);
+ashtray.collider.bedMesh.visible = true;
+try {
+    if (typeof renderer.compileAsync === 'function') {
+        await renderer.compileAsync(scene, camera);
+    } else if (typeof renderer.compile === 'function') {
+        renderer.compile(scene, camera);
+    }
+} catch (e) {
+    console.warn('compileAsync skipped:', e);
+}
 smokeSystem.points.visible = prevSmokeVis;
+sparkSystem.batchRenderer.visible = prevSparkVis;
 if (ashPlugMesh) ashPlugMesh.visible = prevPlugVis;
+ashtray.collider.bedMesh.visible = prevBedVis;
 
 // Adaptive Dynamic Resolution Scaling (keeps smooth FPS on HiDPI/laptop iGPUs without visual flicker)
 let emaFrameMs = 16.6;
@@ -814,7 +973,7 @@ const timer = new THREE.Timer();
 timer.connect(document);
 
 function animate(timestamp) {
-    requestAnimationFrame(animate);
+    if (isContextLost) return;
 
     timer.update(timestamp);
     const deltaTime = timer.getDelta();
@@ -837,11 +996,13 @@ function animate(timestamp) {
         }
     }
 
+    if (!cigShadowsApplied) syncCigaretteShadowsAndEmber();
+    else scorchSystem.syncCigaretteTextures(cigaretteGroup);
     flushMatchHoverRaycast();
 
     if (params.enableMovement && !isDragging) {
         cigaretteGroup.position.x = Math.sin(elapsedTime * 0.8) * 0.5;
-        cigaretteGroup.position.y = Math.cos(elapsedTime * 0.6) * 0.3;
+        cigaretteGroup.position.y = 0.35 + Math.cos(elapsedTime * 0.6) * 0.30;
         cigaretteGroup.position.z = Math.sin(elapsedTime * 0.5) * 0.2;
     }
 
@@ -852,17 +1013,15 @@ function animate(timestamp) {
         cigaretteGroup.getWorldPosition(physTipPos);
     }
 
-    // Exact cigarette cylinder occlusion capsule for half-res volumetric flame pass
-    const occludeFrontX = matchSystem.getSnapshot().isLit ? (tipGroup ? tipGroup.position.x : -0.22) : -0.58;
-    cigOccludeA.set(Math.max(-7.6, occludeFrontX), 0, 0).applyMatrix4(cigaretteGroup.matrixWorld);
-    cigOccludeB.set(-(CIGARETTE.totalLength - 0.58), 0, 0).applyMatrix4(cigaretteGroup.matrixWorld);
+    // Full-length cigarette barrel capsule for both anti-penetration collision & volumetric flame occlusion
+    syncCigFullCapsule();
 
     smokeSystem.getWindVector(windVector);
     const matchSnap = matchSystem.update(deltaTime, {
         tipWorldPos: physTipPos,
         wind: windVector,
         camera,
-        cigCapsule: cigCapsuleCtx,
+        cigCapsule: cigFullCapsule,
     });
 
     if (matchSnap.isLit && !wasLit) {
@@ -878,10 +1037,16 @@ function animate(timestamp) {
     flameDirLocal.copy(matchSnap.flameDir).applyQuaternion(invCigQuat);
     cigaretteGroup.setIgnitionState?.(
         matchSnap.ignitionProgress,
-        matchSnap.scorchProgress,
+        0,
         matchSnap.flameHeat,
         flameDirLocal,
     );
+    scorchSystem.update(deltaTime, {
+        flameBasePos: matchSnap.flameBasePos,
+        flameTopPos: matchSnap.flameTopPos,
+        flameIntensity: matchSnap.flameIntensity,
+        cigaretteGroup,
+    });
 
     if (cigaretteGroup.update) {
         cigaretteGroup.update(deltaTime);
@@ -912,6 +1077,27 @@ function animate(timestamp) {
         if (t >= 1) trimAnim = null;
     }
     syncGlow(matchSnap.ignitionProgress);
+
+    // Sync TV1 cigarette burn & ember state into external TSL override (cigarette.js remains untouched!)
+    const burnoutFade = burnProgress > 0.94 ? THREE.MathUtils.clamp((1.0 - burnProgress) / 0.06, 0, 1) : 1.0;
+    const emberPulse = 0.5 + 0.5 * Math.sin(elapsedTime * 1.8);
+    const emberFlicker = 0.72 + 0.22 * emberPulse + 0.08 * Math.sin(elapsedTime * 6.2);
+    const effectiveBaseGlow = THREE.MathUtils.clamp(
+        params.glowIntensity * smokeSystem.getHeatFactor() * matchSnap.ignitionProgress,
+        0,
+        3,
+    );
+    const glowK = effectiveBaseGlow * emberFlicker * burnoutFade * matchSnap.ignitionProgress;
+    scorchSystem.syncBurnUniforms({
+        burnX: tipGroup ? tipGroup.position.x : -0.22 * matchSnap.ignitionProgress,
+        ashTipX: ashPlugMesh?.visible ? ashPlugMesh.position.x + 0.08 : 0.12,
+        glowIntensity: glowK,
+        time: elapsedTime,
+        ignition: matchSnap.ignitionProgress,
+        flameHeat: matchSnap.flameHeat,
+        flameDirLocal,
+        groupMatrix: cigaretteGroup.matrixWorld,
+    });
 
     const frontX = tipGroup ? tipGroup.position.x : 0;
     const capAX = Math.max(-(CIGARETTE.totalLength - CIGARETTE.radius), frontX - CIGARETTE.radius);
@@ -946,6 +1132,12 @@ function animate(timestamp) {
     ashSystem.setSparkLight(sparkLight.position, sparkLight.intensity);
     ashSparkLight.position.copy(sparkLight.position);
     ashSparkLight.intensity = sparkLight.intensity * 1.85;
+    ashtray.collider.syncLighting(
+        emitterPos,
+        sparkLight.position,
+        sparkLight.intensity,
+        matchSnap.isLit ? heatFactor * params.glowIntensity : 0,
+    );
     ashSystem.update(deltaTime, windVector);
 
     updateIgniteHud(matchSnap);
@@ -956,11 +1148,20 @@ function animate(timestamp) {
     matchSystem.compositeFlame(renderer);
 }
 
-animate();
+if (typeof renderer.setAnimationLoop === 'function') {
+    renderer.setAnimationLoop(animate);
+} else {
+    const rafStep = (ts) => {
+        animate(ts);
+        requestAnimationFrame(rafStep);
+    };
+    requestAnimationFrame(rafStep);
+}
 
 window.addEventListener('pagehide', event => {
     if (autoSaveTimer) persistLocalSettings(true);
     if (event.persisted) return;
+    renderer.setAnimationLoop?.(null);
     renderer.domElement.removeEventListener('pointerdown', onMatchPointerDown, { capture: true });
     window.removeEventListener('pointermove', onMatchPointerMove);
     window.removeEventListener('pointerup', onMatchPointerUp);
@@ -969,12 +1170,17 @@ window.addEventListener('pagehide', event => {
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('blur', onWindowBlur);
     document.removeEventListener('visibilitychange', onVisibilityChange);
+    renderInfo.cleanup?.();
+    gpuStatusBanner.remove();
     igniteHud.remove();
     timer.dispose();
+    scorchSystem.dispose();
     matchSystem.dispose();
     smokeSystem.dispose();
     sparkSystem.dispose();
     ashSystem.dispose();
+    ashtray.dispose();
+    roomEnv.dispose();
     dragControls.dispose();
     controls.dispose();
     gui.destroy();
@@ -987,3 +1193,4 @@ window.addEventListener('resize', () => {
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
 });
+}

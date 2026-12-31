@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import * as TSL from "three/tsl";
 import { SimplexNoise } from "three/addons/math/SimplexNoise.js";
 import { CONFIG } from "./config.js";
 
@@ -99,6 +100,152 @@ function getSmokeAtlasBytes() {
   }
   cachedAtlasBytes = bytes;
   return bytes;
+}
+
+function createSmokeMaterial(noiseTexture) {
+  const viewportHeight = TSL.uniform(1);
+  const time = TSL.uniform(0);
+  const smokeColor = TSL.uniform(new THREE.Color(0xc2c9d2));
+  const smokeMap = TSL.texture(noiseTexture);
+
+  const vCorner = TSL.varyingProperty("vec2", "vSmokeCorner");
+  const vRotCS = TSL.varyingProperty("vec2", "vSmokeRotCS");
+  const vOpacity = TSL.varyingProperty("float", "vSmokeOpacity");
+  const vSeed = TSL.varyingProperty("float", "vSmokeSeed");
+  const vExpansion = TSL.varyingProperty("float", "vSmokeExpansion");
+  const vFlowTilt = TSL.varyingProperty("float", "vSmokeFlowTilt");
+
+  const smokePositionNode = TSL.Fn(() => {
+    const corner = TSL.attribute("aCorner", "vec2");
+    const pPos = TSL.attribute("particlePos", "vec3");
+    const pVel = TSL.attribute("particleVelocity", "vec3");
+    const pSize = TSL.attribute("particleSize", "float");
+    const pOpacity = TSL.attribute("particleOpacity", "float");
+    const pErode = TSL.attribute("particleErode", "float");
+    const pSeed = TSL.attribute("particleSeed", "float");
+
+    // Extract camera right/up world axes from cameraWorldMatrix columns (dual-NDC & WebGPU/WebGL2 safe)
+    const camRight = TSL.normalize(
+      TSL.cameraWorldMatrix.mul(TSL.vec4(1.0, 0.0, 0.0, 0.0)).xyz,
+    );
+    const camUp = TSL.normalize(
+      TSL.cameraWorldMatrix.mul(TSL.vec4(0.0, 1.0, 0.0, 0.0)).xyz,
+    );
+
+    // View-space velocity projection for flow-aligned puff tilt (matches original GLSL exactly)
+    const viewVel = TSL.cameraViewMatrix.mul(TSL.vec4(pVel, 0.0)).xy;
+    const speedSq = TSL.dot(viewVel, viewVel);
+    const flowAngle = TSL.select(
+      speedSq.greaterThan(0.0004),
+      TSL.atan(viewVel.x, viewVel.y),
+      TSL.float(0.0),
+    );
+    const flowTilt = TSL.clamp(TSL.sqrt(TSL.max(0.0, speedSq)).mul(1.4), 0.0, 1.0);
+    const expansion = TSL.clamp(pErode.sub(0.06).div(0.62), 0.0, 1.0);
+    const angle = flowAngle
+      .add(pSeed.sub(0.5).mul(TSL.mix(0.45, 1.35, expansion)))
+      .add(time.mul(pSeed.sub(0.5)).mul(0.08));
+
+    // Match original gl_PointSize diameter = particleSize * viewportH * proj[1][1] / (2 * depth),
+    // which projects to exact world-space diameter = particleSize! Collapse hidden/dormant quads cleanly.
+    const activeScale = TSL.select(
+      pOpacity.greaterThan(0.0001).and(pSize.greaterThan(0.0001)),
+      pSize,
+      TSL.float(0.0),
+    );
+    const worldPos = pPos
+      .add(camRight.mul(corner.x.mul(activeScale)))
+      .add(camUp.mul(corner.y.mul(activeScale)));
+
+    vCorner.assign(corner);
+    vRotCS.assign(TSL.vec2(TSL.cos(angle), TSL.sin(angle)));
+    vOpacity.assign(pOpacity);
+    vSeed.assign(pSeed);
+    vExpansion.assign(expansion);
+    vFlowTilt.assign(flowTilt);
+
+    return worldPos;
+  });
+
+  const smokeFragmentRgba = TSL.Fn(() => {
+    TSL.If(vOpacity.lessThan(0.0001), () => {
+      TSL.Discard();
+    });
+
+    // Flip Y relative to world-up corner so vCorner maps identically to gl_PointCoord - 0.5 (top-down Y)
+    const raw = TSL.vec2(vCorner.x, vCorner.y.negate());
+    const guardX = TSL.float(1.0).sub(TSL.smoothstep(0.24, 0.50, TSL.abs(raw.x)));
+    const guardY = TSL.float(1.0).sub(TSL.smoothstep(0.24, 0.50, TSL.abs(raw.y)));
+    const edge = guardX.mul(guardY);
+
+    const rotUv = TSL.vec2(
+      vRotCS.x.mul(raw.x).add(vRotCS.y.mul(raw.y)),
+      vRotCS.y.negate().mul(raw.x).add(vRotCS.x.mul(raw.y)),
+    );
+
+    // 2-phase curl-flowmap advection on smooth periodic noise atlas (explicit .level(0) for WGSL uniform control flow)
+    const e = TSL.clamp(vExpansion, 0.0, 1.0);
+    const baseUv = rotUv
+      .mul(TSL.float(1.15).sub(e.mul(0.22)))
+      .add(TSL.vec2(vSeed.mul(3.17), vSeed.mul(7.43)));
+    const flowUv = baseUv.mul(0.80).sub(TSL.vec2(0.0, time.mul(0.025)));
+    const flow = TSL.texture(noiseTexture, flowUv)
+      .level(0)
+      .zw.mul(2.0)
+      .sub(1.0)
+      .mul(TSL.mix(0.035, 0.075, e));
+
+    const fTime = time.mul(0.18).add(vSeed.mul(1.7));
+    const p0 = TSL.fract(fTime);
+    const p1 = TSL.fract(fTime.add(0.5));
+    const blend = TSL.abs(p0.mul(2.0).sub(1.0));
+    const field0 = TSL.texture(noiseTexture, baseUv.add(flow.mul(p0))).level(0).xy;
+    const field1 = TSL.texture(noiseTexture, baseUv.add(flow.mul(p1))).level(0).xy;
+    const field = TSL.mix(field0, field1, blend);
+
+    const qBaseX = rotUv.x
+      .add(vSeed.sub(0.5).mul(0.40).mul(rotUv.y).mul(rotUv.y))
+      .add(field.y.sub(0.5).mul(0.045));
+    const qBaseY = rotUv.y.add(field.x.sub(0.5).mul(0.025));
+
+    const elongated = TSL.mix(TSL.vec2(2.05, 0.88), TSL.vec2(1.65, 0.98), e);
+    const stretch = TSL.mix(TSL.vec2(1.38, 1.02), elongated, vFlowTilt);
+    const qx = qBaseX.mul(stretch.x).mul(TSL.mix(0.86, 1.14, field.x));
+    const qy = qBaseY.mul(stretch.y);
+    const q = TSL.vec2(qx, qy);
+    const envelope = TSL.exp(TSL.dot(q, q).mul(-13.5));
+
+    const density = TSL.mix(0.32, 1.0, TSL.smoothstep(0.12, 0.88, field.x));
+    const wisp = TSL.mix(0.72, 1.0, TSL.smoothstep(0.10, 0.90, field.y));
+    const disperse = TSL.mix(1.0, 0.58, e);
+    const tau = TSL.clamp(
+      vOpacity.mul(1.85).mul(envelope).mul(edge).mul(density).mul(wisp).mul(disperse),
+      0.0,
+      8.0,
+    );
+    const alpha = TSL.float(1.0).sub(TSL.exp(tau.negate()));
+    TSL.If(alpha.lessThan(0.0005), () => {
+      TSL.Discard();
+    });
+
+    return TSL.vec4(smokeColor, alpha);
+  });
+
+  const material = new THREE.MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    side: THREE.DoubleSide,
+  });
+  material.positionNode = smokePositionNode();
+  material.colorNode = smokeFragmentRgba();
+  material.uniforms = {
+    viewportHeight,
+    time,
+    smokeColor,
+    smokeMap,
+  };
+  return material;
 }
 
 function makeProfileState() {
@@ -269,137 +416,65 @@ export class SmokeSystem {
     this.noiseTexture.magFilter = THREE.LinearFilter;
     this.noiseTexture.needsUpdate = true;
 
-    this.geometry = new THREE.BufferGeometry();
+    // Single-draw-call instanced billboard quads (eliminates WebGPU 1px point-list & WebGL2 point-size clipping)
+    this.geometry = new THREE.InstancedBufferGeometry();
     this.geometry.setAttribute(
       "position",
-      new THREE.BufferAttribute(this.positions, 3).setUsage(
-        THREE.DynamicDrawUsage,
+      new THREE.BufferAttribute(new Float32Array(12), 3),
+    );
+    this.geometry.setAttribute(
+      "aCorner",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          -0.5, -0.5,
+           0.5, -0.5,
+          -0.5,  0.5,
+           0.5,  0.5,
+        ]),
+        2,
       ),
     );
-    this.geometry.setAttribute(
-      "particleVelocity",
-      new THREE.BufferAttribute(this.velocities, 3).setUsage(
-        THREE.DynamicDrawUsage,
-      ),
-    );
-    this.geometry.setAttribute(
-      "particleSize",
-      new THREE.BufferAttribute(this.sizes, 1).setUsage(THREE.DynamicDrawUsage),
-    );
-    this.geometry.setAttribute(
-      "particleOpacity",
-      new THREE.BufferAttribute(this.opacities, 1).setUsage(
-        THREE.DynamicDrawUsage,
-      ),
-    );
-    this.geometry.setAttribute(
-      "particleErode",
-      new THREE.BufferAttribute(this.erodeFactors, 1).setUsage(
-        THREE.DynamicDrawUsage,
-      ),
-    );
-    this.geometry.setAttribute(
-      "particleSeed",
-      new THREE.BufferAttribute(this.seeds, 1),
-    );
-    this.material = new THREE.ShaderMaterial({
-      uniforms: {
-        viewportHeight: { value: 1 },
-        time: { value: 0 },
-        smokeColor: { value: new THREE.Color(0xc2c9d2) },
-        smokeMap: { value: this.noiseTexture },
-      },
-      vertexShader: `
-                uniform float viewportHeight;
-                uniform float time;
-                attribute vec3 particleVelocity;
-                attribute float particleSize;
-                attribute float particleOpacity;
-                attribute float particleErode;
-                attribute float particleSeed;
-                varying float opacity;
-                varying float seed;
-                varying float expansion;
-                varying float vFlowTilt;
-                varying vec2 vRotCS;
-                void main() {
-                    vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
-                    float depth = projectionMatrix[2][3] == -1.0 ? max(0.01, -viewPosition.z) : 1.0;
-                    gl_PointSize = max(1.0, particleSize * viewportHeight * projectionMatrix[1][1] / (2.0 * depth));
-                    gl_Position = projectionMatrix * viewPosition;
-                    vec2 viewVel = (modelViewMatrix * vec4(particleVelocity, 0.0)).xy;
-                    float speedSq = dot(viewVel, viewVel);
-                    float flowAngle = speedSq > 0.0004 ? atan(viewVel.x, viewVel.y) : 0.0;
-                    vFlowTilt = clamp(sqrt(max(0.0, speedSq)) * 1.4, 0.0, 1.0);
-                    opacity = particleOpacity;
-                    seed = particleSeed;
-                    expansion = clamp((particleErode - 0.06) / 0.62, 0.0, 1.0);
-                    float a = flowAngle + (seed - 0.5) * mix(0.45, 1.35, expansion) + time * (seed - 0.5) * 0.08;
-                    vRotCS = vec2(cos(a), sin(a));
-                }
-            `,
-      fragmentShader: `
-                uniform vec3 smokeColor;
-                uniform float time;
-                uniform sampler2D smokeMap;
-                varying float opacity;
-                varying float seed;
-                varying float expansion;
-                varying float vFlowTilt;
-                varying vec2 vRotCS;
+    this.geometry.setIndex([0, 1, 2, 2, 1, 3]);
+    this.geometry.instanceCount = 0;
 
-                void main() {
-                    if (opacity < 0.0001) discard;
-                    vec2 raw = gl_PointCoord - 0.5;
-                    vec2 guard = vec2(1.0) - smoothstep(vec2(0.24), vec2(0.50), abs(raw));
-                    float edge = guard.x * guard.y;
-                    vec2 uv = vec2(vRotCS.x * raw.x + vRotCS.y * raw.y, -vRotCS.y * raw.x + vRotCS.x * raw.y);
+    this._particlePosAttr = new THREE.InstancedBufferAttribute(this.positions, 3).setUsage(
+      THREE.DynamicDrawUsage,
+    );
+    this._particleVelAttr = new THREE.InstancedBufferAttribute(this.velocities, 3).setUsage(
+      THREE.DynamicDrawUsage,
+    );
+    this._particleSizeAttr = new THREE.InstancedBufferAttribute(this.sizes, 1).setUsage(
+      THREE.DynamicDrawUsage,
+    );
+    this._particleOpacityAttr = new THREE.InstancedBufferAttribute(this.opacities, 1).setUsage(
+      THREE.DynamicDrawUsage,
+    );
+    this._particleErodeAttr = new THREE.InstancedBufferAttribute(this.erodeFactors, 1).setUsage(
+      THREE.DynamicDrawUsage,
+    );
+    this._particleSeedAttr = new THREE.InstancedBufferAttribute(this.seeds, 1);
 
-                    // 2-phase curl-flowmap advection on smooth periodic noise atlas (NaN-safe, zero marble ridge).
-                    float e = clamp(expansion, 0.0, 1.0);
-                    vec2 baseUv = uv * (1.15 - e * 0.22) + vec2(seed * 3.17, seed * 7.43);
-                    vec2 flow = (texture2D(smokeMap, baseUv * 0.80 - vec2(0.0, time * 0.025)).ba * 2.0 - 1.0)
-                        * mix(0.035, 0.075, e);
-                    float fTime = time * 0.18 + seed * 1.7;
-                    float p0 = fract(fTime);
-                    float p1 = fract(fTime + 0.5);
-                    float blend = abs(p0 * 2.0 - 1.0);
-                    vec2 field = mix(
-                        texture2D(smokeMap, baseUv + flow * p0).rg,
-                        texture2D(smokeMap, baseUv + flow * p1).rg,
-                        blend
-                    );
+    this.geometry.setAttribute("particlePos", this._particlePosAttr);
+    this.geometry.setAttribute("particleVelocity", this._particleVelAttr);
+    this.geometry.setAttribute("particleSize", this._particleSizeAttr);
+    this.geometry.setAttribute("particleOpacity", this._particleOpacityAttr);
+    this.geometry.setAttribute("particleErode", this._particleErodeAttr);
+    this.geometry.setAttribute("particleSeed", this._particleSeedAttr);
 
-                    vec2 q = uv;
-                    q.x += (seed - 0.5) * 0.40 * uv.y * uv.y + (field.g - 0.5) * 0.045;
-                    q.y += (field.r - 0.5) * 0.025;
-                    vec2 elongated = mix(vec2(2.05, 0.88), vec2(1.65, 0.98), e);
-                    q *= mix(vec2(1.38, 1.02), elongated, vFlowTilt);
-                    q.x *= mix(0.86, 1.14, field.r);
-                    float envelope = exp(-13.5 * dot(q, q));
-
-                    float density = mix(0.32, 1.0, smoothstep(0.12, 0.88, field.r));
-                    float wisp = mix(0.72, 1.0, smoothstep(0.10, 0.90, field.g));
-                    float disperse = mix(1.0, 0.58, e);
-                    float tau = clamp(opacity * 1.85 * envelope * edge * density * wisp * disperse, 0.0, 8.0);
-                    float alpha = 1.0 - exp(-tau);
-                    if (alpha < 0.0005) discard;
-                    gl_FragColor = vec4(smokeColor, alpha);
-                    #include <tonemapping_fragment>
-                    #include <colorspace_fragment>
-                }
-            `,
-      transparent: true,
-      depthWrite: false,
-    });
-    this.points = new THREE.Points(this.geometry, this.material);
+    this.material = createSmokeMaterial(this.noiseTexture);
+    this.points = new THREE.Mesh(this.geometry, this.material);
+    this.points.name = "SmokePlume";
     // Particle positions are world coordinates; move only the emitter, not this object.
     this.points.frustumCulled = false;
+
     const viewport = new THREE.Vector2();
     this.points.onBeforeRender = (renderer) => {
-      this.material.uniforms.viewportHeight.value =
-        renderer.getDrawingBufferSize(viewport).y;
+      if (renderer?.getDrawingBufferSize) {
+        this.material.uniforms.viewportHeight.value =
+          renderer.getDrawingBufferSize(viewport).y;
+      }
     };
+
     if (
       Number.isFinite(CONFIG.smokeRadiusMin) &&
       Number.isFinite(CONFIG.smokeRadiusMax)
@@ -443,6 +518,14 @@ export class SmokeSystem {
     }
     this.setWindStrength(CONFIG.windStrength);
     scene.add(this.points);
+  }
+
+  _markAttributesDirty() {
+    this._particlePosAttr.needsUpdate = true;
+    this._particleVelAttr.needsUpdate = true;
+    this._particleSizeAttr.needsUpdate = true;
+    this._particleOpacityAttr.needsUpdate = true;
+    this._particleErodeAttr.needsUpdate = true;
   }
 
   random() {
@@ -1105,12 +1188,9 @@ export class SmokeSystem {
     }
     const activeNow = anyAlive || targetCount > 0;
     this.points.visible = activeNow;
+    this.geometry.instanceCount = activeNow ? this.activeLimit : 0;
     if (activeNow) {
-      this.geometry.attributes.position.needsUpdate = true;
-      this.geometry.attributes.particleVelocity.needsUpdate = true;
-      this.geometry.attributes.particleSize.needsUpdate = true;
-      this.geometry.attributes.particleOpacity.needsUpdate = true;
-      this.geometry.attributes.particleErode.needsUpdate = true;
+      this._markAttributesDirty();
     }
   }
 
@@ -1227,12 +1307,9 @@ export class SmokeSystem {
       this.retireSlot(i);
     }
     this.density = 0;
+    this.geometry.instanceCount = 0;
     this.points.visible = false;
-    this.geometry.attributes.position.needsUpdate = true;
-    this.geometry.attributes.particleVelocity.needsUpdate = true;
-    this.geometry.attributes.particleSize.needsUpdate = true;
-    this.geometry.attributes.particleOpacity.needsUpdate = true;
-    this.geometry.attributes.particleErode.needsUpdate = true;
+    this._markAttributesDirty();
   }
 
   attachAshSystem(ashSystem) {
@@ -1255,14 +1332,11 @@ export class SmokeSystem {
     const target = this.getEffectiveDensityTarget();
     this.density = target;
     this.points.visible = target > 0;
+    this.geometry.instanceCount = target > 0 ? this.activeLimit : 0;
     for (let i = 0; i < target; i++) {
       this.resetParticle(i, this.random() * 4.8);
     }
-    this.geometry.attributes.position.needsUpdate = true;
-    this.geometry.attributes.particleVelocity.needsUpdate = true;
-    this.geometry.attributes.particleSize.needsUpdate = true;
-    this.geometry.attributes.particleOpacity.needsUpdate = true;
-    this.geometry.attributes.particleErode.needsUpdate = true;
+    this._markAttributesDirty();
   }
 
   getHeatFactor() {
@@ -1359,18 +1433,14 @@ export class SmokeSystem {
         this.retireSlot(i);
       }
       this.activeLimit = hi;
-      this.geometry.setDrawRange(0, this.activeLimit);
     }
+    this.geometry.instanceCount = target > 0 ? this.activeLimit : 0;
     for (let i = 0; i < target; i++) {
       if (this.dormant[i]) {
         this.resetParticle(i, firstInit ? this.random() * 4.8 : this.random() * 1.2);
       }
     }
-    this.geometry.attributes.position.needsUpdate = true;
-    this.geometry.attributes.particleVelocity.needsUpdate = true;
-    this.geometry.attributes.particleSize.needsUpdate = true;
-    this.geometry.attributes.particleOpacity.needsUpdate = true;
-    this.geometry.attributes.particleErode.needsUpdate = true;
+    this._markAttributesDirty();
   }
 
   // Backward-compatible fixed density setter.

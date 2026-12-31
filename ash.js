@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import * as TSL from 'three/tsl';
 
 export const ASH_STYLES = Object.freeze({
   random: 'Ngẫu nhiên (All 4)',
@@ -10,10 +11,10 @@ export const ASH_STYLES = Object.freeze({
 
 const RANDOM_STYLE_POOL = ['crust', 'cluster', 'eroded', 'flakes'];
 
-const SHARD_COUNT = 18;
-const CLUMP_COUNT = 24;
-const ERODED_COUNT = 12;
-const FLAKE_COUNT = 28;
+const SHARD_COUNT = 56;
+const CLUMP_COUNT = 104;
+const ERODED_COUNT = 32;
+const FLAKE_COUNT = 96;
 
 function hash3(x, y, z, seed = 0) {
   let h =
@@ -328,159 +329,218 @@ function attachInstanceAttributes(geometry, count) {
   return { chunkArray, heatArray, chunkAttr, heatAttr };
 }
 
-function createAshMaterial(uniforms) {
-  const material = new THREE.MeshStandardMaterial({
+function toUniformNode(entry, fallback) {
+  if (entry && (entry.isNode || entry.isUniformNode || typeof entry.mul === 'function')) {
+    return entry;
+  }
+  const hasWrapper = Boolean(entry && typeof entry === 'object' && 'value' in entry);
+  const val = hasWrapper ? entry.value : (entry ?? fallback);
+  const node = TSL.uniform(val);
+  if (hasWrapper && Object.isExtensible(entry)) {
+    const desc = Object.getOwnPropertyDescriptor(entry, 'value');
+    if (!desc || desc.configurable) {
+      Object.defineProperty(entry, 'value', {
+        get() { return node.value; },
+        set(v) { node.value = v; },
+        enumerable: true,
+        configurable: true,
+      });
+    }
+  }
+  return node;
+}
+
+function createAshMaterial(uniforms = {}) {
+  const uTime = toUniformNode(uniforms.uTime, 0);
+  const uTipPos = toUniformNode(uniforms.uTipPos, new THREE.Vector3());
+  const uSparkLightPos = toUniformNode(uniforms.uSparkLightPos, new THREE.Vector3());
+  const uSparkLightIntensity = toUniformNode(uniforms.uSparkLightIntensity, 0);
+  const uGlowIntensity = toUniformNode(uniforms.uGlowIntensity, 1.0);
+
+  const hash31 = TSL.Fn(([pIn]) => {
+    const p0 = TSL.fract(pIn.mul(0.1031)).toVar();
+    const d = TSL.dot(p0, TSL.vec3(p0.y, p0.z, p0.x).add(33.33));
+    const p = p0.add(TSL.vec3(d, d, d)).toVar();
+    return TSL.fract(p.x.add(p.y).mul(p.z));
+  });
+  hash31.setLayout?.({
+    name: 'ashHash31',
+    type: 'float',
+    inputs: [{ name: 'pIn', type: 'vec3' }],
+  });
+
+  const noise3D = TSL.Fn(([pIn]) => {
+    const i = TSL.floor(pIn).toVar();
+    const f0 = TSL.fract(pIn).toVar();
+    const f = f0.mul(f0).mul(TSL.vec3(3.0, 3.0, 3.0).sub(f0.mul(2.0))).toVar();
+
+    const n000 = hash31(i);
+    const n100 = hash31(i.add(TSL.vec3(1.0, 0.0, 0.0)));
+    const n010 = hash31(i.add(TSL.vec3(0.0, 1.0, 0.0)));
+    const n110 = hash31(i.add(TSL.vec3(1.0, 1.0, 0.0)));
+    const n001 = hash31(i.add(TSL.vec3(0.0, 0.0, 1.0)));
+    const n101 = hash31(i.add(TSL.vec3(1.0, 0.0, 1.0)));
+    const n011 = hash31(i.add(TSL.vec3(0.0, 1.0, 1.0)));
+    const n111 = hash31(i.add(TSL.vec3(1.0, 1.0, 1.0)));
+
+    const nx00 = TSL.mix(n000, n100, f.x);
+    const nx10 = TSL.mix(n010, n110, f.x);
+    const nx01 = TSL.mix(n001, n101, f.x);
+    const nx11 = TSL.mix(n011, n111, f.x);
+
+    const nxy0 = TSL.mix(nx00, nx10, f.y);
+    const nxy1 = TSL.mix(nx01, nx11, f.y);
+
+    return TSL.mix(nxy0, nxy1, f.z);
+  });
+  noise3D.setLayout?.({
+    name: 'ashNoise3D',
+    type: 'float',
+    inputs: [{ name: 'pIn', type: 'vec3' }],
+  });
+
+  const fbm = TSL.Fn(([pIn]) => {
+    const p0 = pIn.toVar();
+    const n0 = noise3D(p0).mul(0.5);
+    const p1 = p0.mul(2.1).toVar();
+    const n1 = noise3D(p1).mul(0.25);
+    const p2 = p1.mul(2.1).toVar();
+    const n2 = noise3D(p2).mul(0.125);
+    const p3 = p2.mul(2.1).toVar();
+    const n3 = noise3D(p3).mul(0.0625);
+    return n0.add(n1).add(n2).add(n3);
+  });
+  fbm.setLayout?.({
+    name: 'ashFbm',
+    type: 'float',
+    inputs: [{ name: 'pIn', type: 'vec3' }],
+  });
+
+  const computeDeepCrack = TSL.Fn(([coord]) => {
+    const crackNet1 = TSL.float(1.0).sub(
+      TSL.abs(fbm(coord.mul(TSL.vec3(1.4, 2.8, 2.8))).sub(0.5)).mul(2.0),
+    );
+    const crackNet2 = TSL.float(1.0).sub(
+      TSL.abs(noise3D(coord.mul(TSL.vec3(3.2, 2.0, 2.0))).sub(0.5)).mul(2.0),
+    );
+    return TSL.max(
+      TSL.smoothstep(0.76, 0.96, crackNet1),
+      TSL.smoothstep(0.80, 0.97, crackNet2),
+    );
+  });
+  computeDeepCrack.setLayout?.({
+    name: 'ashDeepCrack',
+    type: 'float',
+    inputs: [{ name: 'coord', type: 'vec3' }],
+  });
+
+  const aChunk = TSL.attribute('aChunk', 'vec4');
+  const aHeat = TSL.attribute('aHeat', 'vec2');
+  const posGeo = TSL.positionGeometry;
+  const axial = posGeo.x.add(0.5).mul(aChunk.y);
+
+  const vChunkPos = TSL.varying(
+    TSL.vec3(
+      aChunk.x.add(axial),
+      posGeo.y.mul(aChunk.z).add(aChunk.w),
+      posGeo.z.mul(aChunk.z),
+    ),
+    'vChunkPos',
+  );
+  const vFrac = TSL.varying(TSL.float(axial), 'vFrac');
+  const vRad = TSL.varying(TSL.length(TSL.vec2(posGeo.y, posGeo.z)), 'vRad');
+  const vHeat = TSL.varying(TSL.float(aHeat.x), 'vHeat');
+
+  const nCoord = vChunkPos.mul(16.0);
+  const deepCrack = computeDeepCrack(nCoord);
+  const fm = TSL.float(1.0).sub(TSL.smoothstep(0.0, 0.18, vFrac));
+
+  const material = new THREE.MeshStandardNodeMaterial({
     roughness: 0.96,
     metalness: 0.0,
   });
-  material.customProgramCacheKey = () => 'falling-ash-organic';
-  material.onBeforeCompile = shader => {
-    shader.uniforms.uTime = uniforms.uTime;
-    shader.uniforms.uTipPos = uniforms.uTipPos;
-    shader.uniforms.uSparkLightPos = uniforms.uSparkLightPos;
-    shader.uniforms.uSparkLightIntensity = uniforms.uSparkLightIntensity;
-    shader.uniforms.uGlowIntensity = uniforms.uGlowIntensity;
 
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-         attribute vec4 aChunk;
-         attribute vec2 aHeat;
-         varying vec3 vChunkPos;
-         varying vec3 vWorldPos;
-         varying vec3 vWorldNorm;
-         varying float vFrac;
-         varying float vRad;
-         varying float vHeat;`,
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-         float axial = (position.x + 0.5) * aChunk.y;
-         vChunkPos = vec3(
-           aChunk.x + axial,
-           position.y * aChunk.z + aChunk.w,
-           position.z * aChunk.z
-         );
-         vFrac = axial;
-         vRad = length(position.yz);
-         vHeat = aHeat.x;
-         vec4 ashLocal = vec4(transformed, 1.0);
-         vec3 ashN = normal * vec3(
-           1.0 / max(aChunk.y * aChunk.y, 1e-5),
-           1.0 / max(aChunk.z * aChunk.z, 1e-5),
-           1.0 / max(aChunk.z * aChunk.z, 1e-5)
-         );
-         #ifdef USE_INSTANCING
-           ashLocal = instanceMatrix * ashLocal;
-           ashN = mat3(instanceMatrix) * ashN;
-         #endif
-         vWorldPos = (modelMatrix * ashLocal).xyz;
-         ashN = mat3(modelMatrix) * ashN;
-         vWorldNorm = dot(ashN, ashN) > 1e-12 ? normalize(ashN) : vec3(0.0, 1.0, 0.0);`,
-      );
+  material.colorNode = TSL.Fn(() => {
+    const coord = nCoord.toVar();
+    const nBase = fbm(coord);
+    const nDetail = noise3D(coord.mul(3.8));
 
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-         varying vec3 vChunkPos;
-         varying vec3 vWorldPos;
-         varying vec3 vWorldNorm;
-         varying float vFrac;
-         varying float vRad;
-         varying float vHeat;
-         uniform float uTime;
-         uniform vec3 uTipPos;
-         uniform vec3 uSparkLightPos;
-         uniform float uSparkLightIntensity;
-         uniform float uGlowIntensity;
+    const h1 = nBase.mul(0.6).add(nDetail.mul(0.4)).toVar();
+    const h2 = fbm(coord.add(TSL.vec3(0.08, 0.08, 0.0)))
+      .mul(0.6)
+      .add(noise3D(coord.add(TSL.vec3(0.08, 0.08, 0.08)).mul(3.8)).mul(0.4));
+    const bumpLight = TSL.clamp(TSL.float(0.90).add(h1.sub(h2).mul(2.8)), 0.50, 1.35);
 
-         float hash31(vec3 p) {
-           p = fract(p * 0.1031);
-           p += dot(p, p.yzx + 33.33);
-           return fract((p.x + p.y) * p.z);
-         }
-         float noise3D(vec3 p) {
-           vec3 i = floor(p);
-           vec3 f = fract(p);
-           f = f * f * (3.0 - 2.0 * f);
-           return mix(
-             mix(mix(hash31(i), hash31(i + vec3(1,0,0)), f.x),
-                 mix(hash31(i + vec3(0,1,0)), hash31(i + vec3(1,1,0)), f.x), f.y),
-             mix(mix(hash31(i + vec3(0,0,1)), hash31(i + vec3(1,0,1)), f.x),
-                 mix(hash31(i + vec3(0,1,1)), hash31(i + vec3(1,1,1)), f.x), f.y), f.z
-           );
-         }
-         float fbm(vec3 p) {
-           float v = 0.0;
-           float a = 0.5;
-           for (int i = 0; i < 4; i++) {
-             v += a * noise3D(p);
-             p *= 2.1;
-             a *= 0.5;
-           }
-           return v;
-         }`,
-      )
-      .replace(
-        '#include <dithering_fragment>',
-        `vec3 nCoord = vChunkPos * 16.0;
-         float nBase = fbm(nCoord);
-         float nDetail = noise3D(nCoord * 3.8);
+    // Match cigarette.js chalky light-grey / off-white ash palette 1:1 with dark charcoal cracks!
+    const ashDark = TSL.vec3(0.32, 0.315, 0.31);
+    const ashMid = TSL.vec3(0.68, 0.675, 0.66);
+    const ashLight = TSL.vec3(0.95, 0.94, 0.91);
 
-         float crackNet1 = 1.0 - abs(fbm(nCoord * vec3(1.4, 2.8, 2.8)) - 0.5) * 2.0;
-         float crackNet2 = 1.0 - abs(noise3D(nCoord * vec3(3.2, 2.0, 2.0)) - 0.5) * 2.0;
-         float deepCrack = max(smoothstep(0.76, 0.96, crackNet1), smoothstep(0.80, 0.97, crackNet2));
-         float emberPulse = fbm(nCoord * 1.6 + vec3(uTime * 0.22));
+    let ashCol = TSL.mix(ashDark, ashMid, TSL.smoothstep(0.18, 0.50, h1));
+    ashCol = TSL.mix(ashCol, ashLight, TSL.smoothstep(0.44, 0.70, h1).mul(0.90));
+    ashCol = ashCol.mul(bumpLight);
+    ashCol = TSL.mix(ashCol, TSL.vec3(0.075, 0.075, 0.075), deepCrack.mul(0.68));
 
-         float h1 = nBase * 0.6 + nDetail * 0.4;
-         float h2 = fbm(nCoord + vec3(0.08, 0.08, 0.0)) * 0.6 + noise3D((nCoord + vec3(0.08)) * 3.8) * 0.4;
-         float bumpLight = clamp(0.90 + (h1 - h2) * 2.8, 0.50, 1.35);
+    // Torn rear fracture-seam darkening along the newly broken core face
+    const core = TSL.float(1.0).sub(TSL.smoothstep(0.45, 0.96, vRad));
+    ashCol = TSL.mix(ashCol, ashCol.mul(0.56), fm.mul(core).mul(0.65));
 
-         // Match cigarette.js chalky light-grey / off-white ash palette 1:1 with dark charcoal cracks!
-         vec3 ashDark = vec3(0.32, 0.315, 0.31);
-         vec3 ashMid = vec3(0.68, 0.675, 0.66);
-         vec3 ashLight = vec3(0.95, 0.94, 0.91);
+    return TSL.clamp(ashCol, TSL.vec3(0.0, 0.0, 0.0), TSL.vec3(1.0, 1.0, 1.0));
+  })();
 
-         vec3 ashCol = mix(ashDark, ashMid, smoothstep(0.18, 0.50, h1));
-         ashCol = mix(ashCol, ashLight, smoothstep(0.44, 0.70, h1) * 0.90);
-         ashCol *= bumpLight;
-         ashCol = mix(ashCol, vec3(0.075, 0.075, 0.075), deepCrack * 0.68);
+  material.emissiveNode = TSL.Fn(() => {
+    const worldPos = TSL.positionWorld;
+    const worldNorm = TSL.normalWorld;
+    const nLen = TSL.length(worldNorm);
+    const N = TSL.select(nLen.greaterThan(1e-5), worldNorm.div(nLen), TSL.vec3(0.0, 1.0, 0.0)).toVar();
 
-         vec3 N = normalize(vWorldNorm);
-         float keyDiff = clamp(0.72 + 0.34 * dot(N, normalize(vec3(0.38, 0.75, 0.54))), 0.54, 1.08);
-         float fillDiff = clamp(0.14 + 0.14 * dot(N, normalize(vec3(-0.6, 0.35, 0.7))), 0.0, 0.24);
+    // Subtle directional ember bounce strictly on faces pointing back toward the hot cigarette tip.
+    const toTip = uTipPos.sub(worldPos).toVar();
+    const tipDist = TSL.length(toTip).toVar();
+    const tipAtten = TSL.float(1.0).div(TSL.float(1.0).add(tipDist.mul(tipDist).mul(1.9)));
+    const tipFace = TSL.max(TSL.float(0.0), TSL.dot(N, toTip.div(TSL.max(tipDist, 0.001))));
+    const tipBounce = TSL.vec3(0.95, 0.22, 0.02)
+      .mul(tipAtten)
+      .mul(tipFace)
+      .mul(TSL.min(uGlowIntensity, 1.2))
+      .mul(0.12);
 
-         // Subtle directional ember bounce strictly on faces pointing back toward the hot cigarette tip.
-         vec3 toTip = uTipPos - vWorldPos;
-         float tipDist = length(toTip);
-         float tipAtten = 1.0 / (1.0 + tipDist * tipDist * 1.9);
-         float tipFace = max(0.0, dot(N, toTip / max(tipDist, 0.001)));
-         vec3 tipBounce = vec3(0.95, 0.22, 0.02) * tipAtten * tipFace * min(uGlowIntensity, 1.2) * 0.12;
+    // Restrained flickering highlight from nearby flying sparks (keeps outer ash matte grey!).
+    const toSpark = uSparkLightPos.sub(worldPos).toVar();
+    const sparkDist = TSL.length(toSpark).toVar();
+    const sparkAtten = TSL.float(1.0).div(TSL.float(1.0).add(sparkDist.mul(sparkDist).mul(2.4)));
+    const sparkFace = TSL.max(TSL.float(0.0), TSL.dot(N, toSpark.div(TSL.max(sparkDist, 0.001))));
+    const sparkBounce = TSL.vec3(1.0, 0.40, 0.07)
+      .mul(sparkAtten)
+      .mul(sparkFace)
+      .mul(TSL.min(uSparkLightIntensity, 1.35))
+      .mul(0.13);
 
-         // Restrained flickering highlight from nearby flying sparks (keeps outer ash matte grey!).
-         vec3 toSpark = uSparkLightPos - vWorldPos;
-         float sparkDist = length(toSpark);
-         float sparkAtten = 1.0 / (1.0 + sparkDist * sparkDist * 2.4);
-         float sparkFace = max(0.0, dot(N, toSpark / max(sparkDist, 0.001)));
-         vec3 sparkBounce = vec3(1.0, 0.40, 0.07) * sparkAtten * sparkFace * min(uSparkLightIntensity, 1.35) * 0.13;
+    // Glowing internal ember veins concentrated right along the torn rear fracture seam, cool matte grey on outer tip!
+    const tShift = uTime.mul(0.22);
+    const emberPulse = fbm(nCoord.mul(1.6).add(TSL.vec3(tShift, tShift, tShift))).toVar();
+    const heatClamped = TSL.min(vHeat, 1.15).toVar();
+    const crackGlow = deepCrack
+      .mul(TSL.smoothstep(0.50, 0.85, emberPulse))
+      .mul(heatClamped)
+      .mul(TSL.float(0.16).add(fm.mul(0.84)))
+      .mul(0.58);
+    const seamGlow = fm
+      .mul(TSL.smoothstep(0.46, 0.84, emberPulse))
+      .mul(heatClamped)
+      .mul(0.72);
+    const deepGlow = TSL.vec3(0.98, 0.20, 0.02).mul(seamGlow.add(crackGlow));
 
-         // Glowing internal ember veins concentrated right along the torn rear fracture seam, cool matte grey on outer tip!
-         float fm = smoothstep(0.18, 0.0, vFrac);
-         float core = 1.0 - smoothstep(0.45, 0.96, vRad);
-         ashCol = mix(ashCol, ashCol * 0.56, fm * core * 0.65);
-         float heatClamped = min(vHeat, 1.15);
-         float crackGlow = deepCrack * smoothstep(0.50, 0.85, emberPulse) * heatClamped * (0.16 + 0.84 * fm) * 0.58;
-         float seamGlow = fm * smoothstep(0.46, 0.84, emberPulse) * heatClamped * 0.72;
-         vec3 deepGlow = vec3(0.98, 0.20, 0.02) * (seamGlow + crackGlow);
+    return tipBounce.add(sparkBounce).add(deepGlow);
+  })();
 
-         gl_FragColor.rgb = ashCol * (keyDiff + fillDiff) + tipBounce + sparkBounce + deepGlow;
-         #include <dithering_fragment>`,
-      );
+  material.uniforms = {
+    uTime,
+    uTipPos,
+    uSparkLightPos,
+    uSparkLightIntensity,
+    uGlowIntensity,
   };
-  material.needsUpdate = true;
   return material;
 }
 
@@ -493,6 +553,9 @@ function makeSlot(meshIndex, indexInMesh, kind) {
     isFlake,
     active: false,
     resting: false,
+    restZone: 'none',
+    persistent: false,
+    deposited: false,
     bounced: false,
     age: 0,
     startDelay: 0,
@@ -587,6 +650,9 @@ export class AshSystem {
     this.lastAshBurnProgress = 0.0;
     this.burnSpeed = 0.5;
     this.groundY = null;
+    this.ashtrayCollider = null;
+    this._tmpGrad = { dx: 0, dz: 0 };
+    this._poolDirty = [true, true, true, true];
 
     this.manualCooldown = 0;
     this.hasPrevMotion = false;
@@ -595,11 +661,11 @@ export class AshSystem {
     this.tipVel = new THREE.Vector3();
 
     this.uniforms = {
-      uTime: { value: 0 },
-      uTipPos: { value: new THREE.Vector3() },
-      uSparkLightPos: { value: new THREE.Vector3() },
-      uSparkLightIntensity: { value: 0 },
-      uGlowIntensity: { value: 1.0 },
+      uTime: TSL.uniform(0),
+      uTipPos: TSL.uniform(new THREE.Vector3()),
+      uSparkLightPos: TSL.uniform(new THREE.Vector3()),
+      uSparkLightIntensity: TSL.uniform(0),
+      uGlowIntensity: TSL.uniform(1.0),
     };
     this.material = createAshMaterial(this.uniforms);
 
@@ -641,6 +707,8 @@ export class AshSystem {
       const attrs = attachInstanceAttributes(geo, spec.count);
       const mesh = new THREE.InstancedMesh(geo, this.material, spec.count);
       mesh.frustumCulled = false;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
       mesh.instanceMatrix.setUsage?.(THREE.DynamicDrawUsage);
       mesh.name = spec.name;
       this.group.add(mesh);
@@ -727,6 +795,48 @@ export class AshSystem {
     this.groundY = Number.isFinite(y) ? y : null;
   }
 
+  setAshtrayCollider(collider) {
+    this.ashtrayCollider = collider ?? null;
+  }
+
+  getSettledCount() {
+    let n = 0;
+    for (const slot of this.slots) {
+      if (slot.active && slot.resting && slot.restZone === 'ashtray') n++;
+    }
+    return n;
+  }
+
+  clearSettledAsh() {
+    let cleared = (this.ashtrayCollider?.totalVolume ?? 0) > 1e-6;
+    for (const slot of this.slots) {
+      if (slot.active && slot.resting) {
+        cleared = true;
+        slot.active = false;
+        slot.resting = false;
+        slot.restZone = 'none';
+        slot.persistent = false;
+        slot.deposited = false;
+        slot.heat = 0;
+        this._poolDirty[slot.meshIndex] = true;
+      }
+    }
+    this.ashtrayCollider?.clearAshBed();
+    this.syncAllInstances();
+    return cleared;
+  }
+
+  slotVolume(slot) {
+    return Math.max(0.002, slot.scaleX * slot.scaleY * slot.scaleZ * (slot.isFlake ? 0.25 : 0.72));
+  }
+
+  effectiveRestRadius(slot) {
+    if (slot.kind === 'flake') return Math.max(0.015, slot.scaleY * 0.20);
+    if (slot.kind === 'shard') return Math.max(0.035, slot.radius * 0.42);
+    if (slot.kind === 'clump') return Math.max(0.045, slot.radius * 0.52);
+    return Math.max(0.055, slot.radius * 0.62);
+  }
+
   syncRadiusFromCigarette() {
     const parent = this.emitter?.parent;
     if (!parent?.children || parent.children.length < 3) return;
@@ -769,14 +879,40 @@ export class AshSystem {
     const m = this.meshIndexByKind[kind] ?? 0;
     const list = this.slotsByMesh[m];
     for (const slot of list) {
-      if (!slot.active) return slot;
+      if (!slot.active) {
+        this._poolDirty[m] = true;
+        return slot;
+      }
     }
-    let best = list[0];
+    // Pool full: prefer recycling oldest tabletop speck, else compact oldest ashtray chunk into powdery ash mound!
+    let oldestTable = null;
+    let oldestTray = null;
+    let oldestAir = list[0];
     for (const slot of list) {
-      if (slot.resting && !best.resting) best = slot;
-      else if (slot.resting === best.resting && slot.age > best.age) best = slot;
+      if (slot.resting) {
+        if (slot.restZone === 'table') {
+          if (!oldestTable || slot.restAge > oldestTable.restAge) oldestTable = slot;
+        } else {
+          if (!oldestTray || slot.age > oldestTray.age) oldestTray = slot;
+        }
+      } else if (slot.age > oldestAir.age) {
+        oldestAir = slot;
+      }
     }
-    return best;
+    this._poolDirty[m] = true;
+    if (oldestTable) return oldestTable;
+    if (oldestTray) {
+      if (this.ashtrayCollider && oldestTray.restZone === 'ashtray') {
+        this.ashtrayCollider.depositAsh(
+          oldestTray.pos.x,
+          oldestTray.pos.z,
+          this.slotVolume(oldestTray) * 0.80,
+          true,
+        );
+      }
+      return oldestTray;
+    }
+    return oldestAir;
   }
 
   computeSeamHeat(curAshLen, L) {
@@ -920,6 +1056,9 @@ export class AshSystem {
 
     slot.active = true;
     slot.resting = false;
+    slot.restZone = 'none';
+    slot.persistent = false;
+    slot.deposited = false;
     slot.bounced = isFlake;
     slot.age = 0;
     slot.startDelay = Math.max(0, startDelay);
@@ -1368,8 +1507,10 @@ export class AshSystem {
     return spawned;
   }
 
-  syncAllInstances() {
+  syncAllInstances(forceAll = false) {
     for (let m = 0; m < this.meshes.length; m++) {
+      if (!forceAll && !this._poolDirty[m]) continue;
+      this._poolDirty[m] = false;
       const mesh = this.meshes[m];
       const list = this.slotsByMesh[m];
       const { chunkArray, heatArray, chunkAttr, heatAttr } = this.instanceAttrs[m];
@@ -1390,8 +1531,10 @@ export class AshSystem {
         } else {
           let fadeFactor = 1;
           if (slot.resting) {
-            const rem = slot.restLife - slot.restAge;
-            if (rem < 1.5) fadeFactor = Math.max(0, rem / 1.5);
+            if (!slot.persistent) {
+              const rem = slot.restLife - slot.restAge;
+              if (rem < 1.5) fadeFactor = Math.max(0, rem / 1.5);
+            }
           } else {
             const rem = slot.maxLife - slot.age;
             if (rem < 0.9) fadeFactor = Math.max(0, rem / 0.9);
@@ -1477,6 +1620,27 @@ export class AshSystem {
     for (const slot of this.slots) {
       if (!slot.active) continue;
 
+      if (slot.resting) {
+        slot.age += dt;
+        const prevHeat = slot.heat;
+        slot.heat = slot.age > 3.5 ? 0 : slot.heat0 * Math.exp(-slot.age / slot.heatTau);
+        if (Math.abs(slot.heat - prevHeat) > 1e-4 || (prevHeat > 0 && slot.heat === 0)) {
+          this._poolDirty[slot.meshIndex] = true;
+        }
+        if (!slot.persistent) {
+          slot.restAge += dt;
+          this._poolDirty[slot.meshIndex] = true;
+          if (slot.restAge >= slot.restLife) {
+            slot.active = false;
+            slot.resting = false;
+            slot.restZone = 'none';
+          }
+        }
+        continue;
+      }
+
+      this._poolDirty[slot.meshIndex] = true;
+
       if (slot.startDelay > 0) {
         slot.startDelay = Math.max(0, slot.startDelay - dt);
         this.applyHingePose(slot, 0.25);
@@ -1501,15 +1665,10 @@ export class AshSystem {
         continue;
       }
 
-      if (slot.resting) {
-        slot.restAge += dt;
-        if (slot.restAge >= slot.restLife) {
-          slot.active = false;
-        }
-        continue;
-      }
-
-      if (slot.age >= slot.maxLife || (this.groundY === null && slot.pos.y < this.emitterPosition.y - 14)) {
+      if (
+        slot.age >= slot.maxLife ||
+        (!this.ashtrayCollider && this.groundY === null && slot.pos.y < this.emitterPosition.y - 14)
+      ) {
         slot.active = false;
         continue;
       }
@@ -1532,6 +1691,9 @@ export class AshSystem {
           const sz = Math.max(0.045, slot.radius * (isSubFlake ? 0.28 + this.random() * 0.16 : 0.36 + this.random() * 0.18));
           sub.active = true;
           sub.resting = false;
+          sub.restZone = 'none';
+          sub.persistent = false;
+          sub.deposited = false;
           sub.bounced = isSubFlake;
           sub.hinging = false;
           sub.hingeAge = 0;
@@ -1541,7 +1703,7 @@ export class AshSystem {
           sub.age = 0;
           sub.startDelay = 0;
           sub.peelDuration = 0.04;
-          sub.maxLife = isSubFlake ? 2.8 + this.random() * 1.0 : 4.2 + this.random() * 1.2;
+          sub.maxLife = isSubFlake ? 3.4 + this.random() * 1.2 : 5.2 + this.random() * 1.4;
           sub.restAge = 0;
           sub.restLife = 7;
           sub.scaleX = sz * (1.05 + this.random() * 0.25);
@@ -1571,6 +1733,7 @@ export class AshSystem {
           sub.vel.y += 0.10 + this.random() * 0.18;
           sub.vel.z += (this.random() - 0.5) * 0.55;
           sub.angVel.set((this.random() - 0.5) * 5, (this.random() - 0.5) * 5, (this.random() - 0.5) * 5);
+          this._poolDirty[sub.meshIndex] = true;
         }
       }
 
@@ -1602,7 +1765,110 @@ export class AshSystem {
         slot.quat.premultiply(this.tmpDeltaQuat);
       }
 
-      if (this.groundY !== null && slot.pos.y <= this.groundY + slot.radius) {
+      if (this.ashtrayCollider) {
+        const col = this.ashtrayCollider;
+        const L = col.layout;
+        const rRest = this.effectiveRestRadius(slot);
+        let dx = slot.pos.x - L.ashtrayCenterX;
+        let dz = slot.pos.z - L.ashtrayCenterZ;
+        let radial = Math.hypot(dx, dz);
+
+        if (radial < L.innerRimRadius) {
+          // Inside stoneware basin: enforce sloped inner wall containment below rim
+          if (slot.pos.y < L.rimY + rRest) {
+            const wallR = Math.max(0.25, col.innerWallRadiusAtY(slot.pos.y) - rRest * 0.92);
+            if (radial > wallR && radial > 1e-5) {
+              const invR = 1 / radial;
+              const nx = -dx * invR;
+              const nz = -dz * invR;
+              slot.pos.x = L.ashtrayCenterX + dx * invR * wallR;
+              slot.pos.z = L.ashtrayCenterZ + dz * invR * wallR;
+              const vn = slot.vel.x * nx + slot.vel.z * nz;
+              if (vn < 0) {
+                slot.vel.x -= 1.25 * vn * nx;
+                slot.vel.z -= 1.25 * vn * nz;
+              }
+              slot.vel.x *= 0.65;
+              slot.vel.z *= 0.65;
+              dx = slot.pos.x - L.ashtrayCenterX;
+              dz = slot.pos.z - L.ashtrayCenterZ;
+              radial = wallR;
+            }
+          }
+
+          const preMoundH = col.sampleMoundHeight(slot.pos.x, slot.pos.z);
+          const surfaceY = col.bowlFloorY(radial) + preMoundH;
+          if (slot.pos.y <= surfaceY + rRest) {
+            slot.pos.y = surfaceY + rRest;
+            if (!slot.deposited) {
+              slot.deposited = true;
+              col.depositAsh(slot.pos.x, slot.pos.z, this.slotVolume(slot) * 0.55, false);
+            }
+            if (!slot.bounced && Math.abs(slot.vel.y) > 1.15) {
+              col.sampleMoundGradient(slot.pos.x, slot.pos.z, this._tmpGrad);
+              slot.vel.y *= -0.10;
+              slot.vel.x = slot.vel.x * 0.34 - this._tmpGrad.dx * 0.48;
+              slot.vel.z = slot.vel.z * 0.34 - this._tmpGrad.dz * 0.48;
+              slot.angVel.multiplyScalar(0.28);
+              slot.scaleY *= 0.92;
+              slot.bounced = true;
+            } else {
+              const settledSurface = col.bowlFloorY(radial) + col.sampleMoundHeight(slot.pos.x, slot.pos.z);
+              slot.pos.y = Math.min(L.rimY - 0.04, settledSurface + rRest * 0.95);
+              slot.vel.set(0, 0, 0);
+              slot.angVel.set(0, 0, 0);
+              slot.resting = true;
+              slot.restZone = 'ashtray';
+              slot.persistent = true;
+              slot.restAge = 0;
+            }
+          }
+        } else {
+          // Rim lip & outer ceramic wall deflection
+          if (radial <= L.outerRadius + rRest * 0.65 && slot.pos.y <= L.rimY + rRest && slot.pos.y >= L.rimY - 0.32) {
+            const rimMid = (L.innerRimRadius + L.outerRadius) * 0.5;
+            const pushSign = radial < rimMid ? -1 : 1;
+            const invR = 1 / Math.max(1e-5, radial);
+            slot.pos.y = L.rimY + rRest;
+            slot.vel.y = Math.max(0.08, Math.abs(slot.vel.y) * 0.12);
+            slot.vel.x = slot.vel.x * 0.45 + dx * invR * pushSign * 0.68;
+            slot.vel.z = slot.vel.z * 0.45 + dz * invR * pushSign * 0.68;
+            slot.bounced = true;
+          } else if (slot.pos.y < L.rimY - 0.32 && radial < L.outerRadius + rRest) {
+            const invR = 1 / Math.max(1e-5, radial);
+            const outR = L.outerRadius + rRest;
+            slot.pos.x = L.ashtrayCenterX + dx * invR * outR;
+            slot.pos.z = L.ashtrayCenterZ + dz * invR * outR;
+            const ux = dx * invR;
+            const uz = dz * invR;
+            const vn = slot.vel.x * ux + slot.vel.z * uz;
+            if (vn < 0) {
+              slot.vel.x -= 1.2 * vn * ux;
+              slot.vel.z -= 1.2 * vn * uz;
+            }
+          }
+
+          // Wooden tabletop catch outside the ashtray
+          if (slot.pos.y <= L.tableY + rRest) {
+            slot.pos.y = L.tableY + rRest;
+            if (!slot.bounced && Math.abs(slot.vel.y) > 1.2) {
+              slot.vel.y *= -0.14;
+              slot.vel.x *= 0.38;
+              slot.vel.z *= 0.38;
+              slot.angVel.multiplyScalar(0.3);
+              slot.bounced = true;
+            } else {
+              slot.vel.set(0, 0, 0);
+              slot.angVel.set(0, 0, 0);
+              slot.resting = true;
+              slot.restZone = 'table';
+              slot.persistent = false;
+              slot.restAge = 0;
+              slot.restLife = 36 + this.random() * 12;
+            }
+          }
+        }
+      } else if (this.groundY !== null && slot.pos.y <= this.groundY + slot.radius) {
         slot.pos.y = this.groundY + slot.radius;
         if (!slot.bounced && Math.abs(slot.vel.y) > 1.5) {
           slot.vel.y *= -0.15;
@@ -1614,15 +1880,18 @@ export class AshSystem {
           slot.vel.set(0, 0, 0);
           slot.angVel.set(0, 0, 0);
           slot.resting = true;
+          slot.restZone = 'table';
+          slot.persistent = false;
           slot.restAge = 0;
         }
       }
     }
 
+    this.ashtrayCollider?.syncBedMesh();
     this.syncAllInstances();
   }
 
-  reset() {
+  reset({ keepSettled = false } = {}) {
     this.heatFactor = 1.0;
     this.burnProgress = 0.0;
     this.lastAshBurnProgress = 0.0;
@@ -1633,14 +1902,27 @@ export class AshSystem {
     this.uniforms.uGlowIntensity.value = 1.0;
     this.uniforms.uSparkLightIntensity.value = 0;
     for (const slot of this.slots) {
+      if (keepSettled && slot.active && slot.resting && slot.restZone === 'ashtray') {
+        slot.heat = 0;
+        slot.heat0 = 0;
+        this._poolDirty[slot.meshIndex] = true;
+        continue;
+      }
       slot.active = false;
       slot.resting = false;
+      slot.restZone = 'none';
+      slot.persistent = false;
+      slot.deposited = false;
       slot.hinging = false;
       slot.hingeAge = 0;
       slot.releaseSparkBurst = 0;
       slot.heat = 0;
+      this._poolDirty[slot.meshIndex] = true;
     }
-    this.syncAllInstances();
+    if (!keepSettled) {
+      this.ashtrayCollider?.clearAshBed();
+    }
+    this.syncAllInstances(true);
   }
 
   dispose() {

@@ -5,15 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Mô phỏng Điếu Thuốc 3D</title>
     <link rel="icon" href="data:,">
-    <link rel="stylesheet" href="./style.css?v=gh-pages3">
-    <!-- Import Importmap cho Three.js, OrbitControls và lil-gui -->
+    <link rel="stylesheet" href="./style.css?v=gh-pages6">
+    <!-- Import Importmap cho Three.js WebGPU/TSL, OrbitControls và lil-gui -->
     <script type="importmap">
       {
         "imports": {
-          "three": "https://unpkg.com/three@0.187.0/build/three.module.js",
+          "three": "https://unpkg.com/three@0.187.0/build/three.webgpu.js",
+          "three/webgpu": "https://unpkg.com/three@0.187.0/build/three.webgpu.js",
+          "three/tsl": "https://unpkg.com/three@0.187.0/build/three.tsl.js",
           "three/addons/": "https://unpkg.com/three@0.187.0/examples/jsm/",
-          "three.quarks": "https://unpkg.com/three.quarks@0.18.0/dist/three.quarks.esm.js",
-          "quarks.core": "https://unpkg.com/quarks.core@0.18.0/dist/quarks.core.esm.js",
           "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.19/+esm"
         }
       }
@@ -21,6 +21,6 @@
 </head>
 <body>
     <div id="canvas-container"></div>
-    <script type="module" src="./main.js?v=gh-pages14"></script>
+    <script type="module" src="./main.js?v=gh-pages23"></script>
 </body>
 </html>

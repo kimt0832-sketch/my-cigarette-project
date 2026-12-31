@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import * as TSL from 'three/tsl';
 
 export const IGNITION_STATE = Object.freeze({
   UNLIT: 'unlit',
@@ -18,6 +19,69 @@ const DEFAULT_OPTIONS = Object.freeze({
   contactInnerRadius: 0.78, // World distance where full 100% flame-tip contact is reached
   maxDragRadius: 9.5,       // Keep freely dragged matchstick within comfortable viewport radius
 });
+
+const ASHTRAY_BOUNDS = Object.freeze({
+  centerX: -1.75,
+  centerZ: 0.0,
+  outerRadius: 3.55,
+  rimY: -1.35,
+  tableY: -2.65,
+});
+
+// Closest vector & distance between segment [p1,q1] and segment [p2,q2] (zero allocations, writes into `out`)
+function closestSegSeg(p1x, p1y, p1z, q1x, q1y, q1z, p2x, p2y, p2z, q2x, q2y, q2z, out) {
+  const d1x = q1x - p1x;
+  const d1y = q1y - p1y;
+  const d1z = q1z - p1z;
+  const d2x = q2x - p2x;
+  const d2y = q2y - p2y;
+  const d2z = q2z - p2z;
+  const rx = p1x - p2x;
+  const ry = p1y - p2y;
+  const rz = p1z - p2z;
+  const a = d1x * d1x + d1y * d1y + d1z * d1z;
+  const e = d2x * d2x + d2y * d2y + d2z * d2z;
+  const f = d2x * rx + d2y * ry + d2z * rz;
+
+  let s = 0;
+  let t = 0;
+  if (a <= 1e-8 && e <= 1e-8) {
+    s = 0;
+    t = 0;
+  } else if (a <= 1e-8) {
+    s = 0;
+    t = clamp01(f / e);
+  } else {
+    const c = d1x * rx + d1y * ry + d1z * rz;
+    if (e <= 1e-8) {
+      t = 0;
+      s = clamp01(-c / a);
+    } else {
+      const b = d1x * d2x + d1y * d2y + d1z * d2z;
+      const denom = a * e - b * b;
+      s = denom > 1e-6 ? clamp01((b * f - c * e) / denom) : 0;
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = clamp01(-c / a);
+      } else if (t > 1) {
+        t = 1;
+        s = clamp01((b - c) / a);
+      }
+    }
+  }
+
+  const dx = p1x + d1x * s - (p2x + d2x * t);
+  const dy = p1y + d1y * s - (p2y + d2y * t);
+  const dz = p1z + d1z * s - (p2z + d2z * t);
+  out.dx = dx;
+  out.dy = dy;
+  out.dz = dz;
+  out.dist = Math.hypot(dx, dy, dz);
+  out.s = s;
+  out.t = t;
+  return out;
+}
 
 function createRng(seed) {
   let state = (seed >>> 0) || 1;
@@ -158,13 +222,16 @@ function createFlameVolumeTexture(size = 64) {
   const g8r = makeGrid3D(8, 4, 8, rng);
   const g16r = makeGrid3D(16, 8, 16, rng);
 
-  // Stream-function vector potential components (PsiX, PsiY, PsiZ) for divergence-free curl
+  // Stream-function vector potential components (PsiX, PsiY, PsiZ) for multi-scale divergence-free curl
   const px4 = makeGrid3D(4, 4, 4, rng);
   const px8 = makeGrid3D(8, 8, 8, rng);
+  const px16 = makeGrid3D(16, 16, 16, rng);
   const py4 = makeGrid3D(4, 4, 4, rng);
   const py8 = makeGrid3D(8, 8, 8, rng);
+  const py16 = makeGrid3D(16, 16, 16, rng);
   const pz4 = makeGrid3D(4, 4, 4, rng);
   const pz8 = makeGrid3D(8, 8, 8, rng);
+  const pz16 = makeGrid3D(16, 16, 16, rng);
 
   const count = size * size * size;
   const psiX = new Float32Array(count);
@@ -184,18 +251,28 @@ function createFlameVolumeTexture(size = 64) {
         const i = yOff + x;
 
         const fBase =
-          sampleGrid3D(g4a, 4, 4, 4, u, v, w) * 0.56 +
+          sampleGrid3D(g4a, 4, 4, 4, u, v, w) * 0.54 +
           sampleGrid3D(g8a, 8, 8, 8, u, v, w) * 0.30 +
-          sampleGrid3D(g16a, 16, 16, 16, u, v, w) * 0.14;
+          sampleGrid3D(g16a, 16, 16, 16, u, v, w) * 0.16;
 
         const rRaw =
-          sampleGrid3D(g8r, 8, 4, 8, u, v, w) * 0.65 +
-          sampleGrid3D(g16r, 16, 8, 16, u, v, w) * 0.35;
-        const fRidge = 1.0 - Math.abs(rRaw * 2.0 - 1.0);
+          sampleGrid3D(g8r, 8, 4, 8, u, v, w) * 0.60 +
+          sampleGrid3D(g16r, 16, 8, 16, u, v, w) * 0.40;
+        const ridgeBase = 1.0 - Math.abs(rRaw * 2.0 - 1.0);
+        const fRidge = ridgeBase * Math.sqrt(Math.max(0.0, ridgeBase));
 
-        psiX[i] = sampleGrid3D(px4, 4, 4, 4, u, v, w) * 0.68 + sampleGrid3D(px8, 8, 8, 8, u, v, w) * 0.32;
-        psiY[i] = sampleGrid3D(py4, 4, 4, 4, u, v, w) * 0.68 + sampleGrid3D(py8, 8, 8, 8, u, v, w) * 0.32;
-        psiZ[i] = sampleGrid3D(pz4, 4, 4, 4, u, v, w) * 0.68 + sampleGrid3D(pz8, 8, 8, 8, u, v, w) * 0.32;
+        psiX[i] =
+          sampleGrid3D(px4, 4, 4, 4, u, v, w) * 0.56 +
+          sampleGrid3D(px8, 8, 8, 8, u, v, w) * 0.28 +
+          sampleGrid3D(px16, 16, 16, 16, u, v, w) * 0.16;
+        psiY[i] =
+          sampleGrid3D(py4, 4, 4, 4, u, v, w) * 0.56 +
+          sampleGrid3D(py8, 8, 8, 8, u, v, w) * 0.28 +
+          sampleGrid3D(py16, 16, 16, 16, u, v, w) * 0.16;
+        psiZ[i] =
+          sampleGrid3D(pz4, 4, 4, 4, u, v, w) * 0.56 +
+          sampleGrid3D(pz8, 8, 8, 8, u, v, w) * 0.28 +
+          sampleGrid3D(pz16, 16, 16, 16, u, v, w) * 0.16;
 
         const o = i * 4;
         data[o] = Math.round(clamp01(fBase) * 255);
@@ -245,92 +322,75 @@ function createFlameVolumeTexture(size = 64) {
 }
 
 /**
- * Procedural aspen wood splint + progressive toasted/carbonized neck + faint ember collar right under the match head.
+ * Procedural aspen wood splint + progressive toasted/carbonized collar + incandescent micro-ember fissures:
+ * - albedoMap: warm pale aspen wood grain -> toasted caramel pyrolysis band -> cracked matte charcoal collar
+ * - emissiveMap: glowing blackbody micro-ember fissures & smoldering hairline cracks right at the neck-to-head collar
+ * - bumpMap: fine longitudinal wood fibers + deep alligator-charred carbon cracking near the top collar
  */
-function createWoodSplintTexture() {
-  const w = 64;
-  const h = 256;
-  const data = new Uint8Array(w * h * 4);
-  for (let y = 0; y < h; y++) {
-    const v = y / (h - 1); // 0 = bottom wood handle, 1 = top charred neck fused into match head
-    const toastMask = smoothstep(0.66, 0.85, v);
-    const charMask = smoothstep(0.79, 0.94, v);
-    const emberCollar = smoothstep(0.945, 0.996, v);
-    for (let x = 0; x < w; x++) {
-      const u = x / w;
-      const grain = periodicFbm2D(u, v, 10, 2, 3, 503);
-      const fine = periodicFbm2D(u, v, 24, 4, 2, 709);
-      const crack = periodicFbm2D(u, v, 14, 14, 2, 977);
-      // Warm pale aspen wood (#d8b588 -> #ba9162)
-      let r = 0.78 + (grain - 0.5) * 0.16 + (fine - 0.5) * 0.05;
-      let g = 0.63 + (grain - 0.5) * 0.14 + (fine - 0.5) * 0.04;
-      let b = 0.44 + (grain - 0.5) * 0.11 + (fine - 0.5) * 0.03;
-
-      // Toasted brown pyrolysis gradient below the carbonized zone
-      r = r * (1 - toastMask * 0.58) + 0.22 * (toastMask * 0.58);
-      g = g * (1 - toastMask * 0.68) + 0.11 * (toastMask * 0.68);
-      b = b * (1 - toastMask * 0.78) + 0.05 * (toastMask * 0.78);
-
-      // Deep matte blackened charcoal wood neck right underneath the burning match head
-      r = r * (1 - charMask) + (0.045 + grain * 0.035) * charMask;
-      g = g * (1 - charMask) + (0.038 + grain * 0.028) * charMask;
-      b = b * (1 - charMask) + (0.036 + grain * 0.026) * charMask;
-
-      // Subtle hot red-orange ember fissures right at the neck-to-head combustion collar
-      const hotCrevice = smoothstep(0.62, 0.88, crack) * emberCollar;
-      r += hotCrevice * 0.24;
-      g += hotCrevice * 0.08;
-      b += hotCrevice * 0.01;
-
-      const idx = (y * w + x) * 4;
-      data[idx] = Math.round(clamp01(r) * 255);
-      data[idx + 1] = Math.round(clamp01(g) * 255);
-      data[idx + 2] = Math.round(clamp01(b) * 255);
-      data[idx + 3] = 255;
-    }
-  }
-  const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/**
- * Procedural blistered charred sulfur-carbon match head textures:
- * - albedoMap: deep dark-crimson lower rim fading into porous blackened charcoal slag blisters
- * - emissiveMap: sparse glowing orange-red ember pores/cracks inside the pyrolysis ring (never uniform red clay!)
- */
-function createMatchHeadTextures() {
+function createWoodSplintTextures() {
   const w = 128;
-  const h = 128;
+  const h = 256;
   const albedo = new Uint8Array(w * h * 4);
   const emissive = new Uint8Array(w * h * 4);
+  const bump = new Uint8Array(w * h * 4);
 
   for (let y = 0; y < h; y++) {
-    const v = y / (h - 1); // 0 = bottom collar joining charred wood, 1 = top apex inside flame
-    const charGrad = smoothstep(0.10, 0.72, v);
-    const ringZone = smoothstep(0.04, 0.25, v) * (1 - smoothstep(0.52, 0.92, v));
+    const v = y / (h - 1); // 0 = bottom wood handle, 1 = top charred carbon collar fused into match head
+    const toastMask = smoothstep(0.62, 0.84, v);
+    const charMask = smoothstep(0.77, 0.925, v);
+    const emberCollar = smoothstep(0.895, 0.992, v);
+    const hotLip = smoothstep(0.955, 0.998, v);
+
     for (let x = 0; x < w; x++) {
       const u = x / w;
-      const blister = periodicFbm2D(u, v, 7, 7, 3, 613);
-      const pit = periodicFbm2D(u, v, 18, 18, 2, 829);
-      const fissure = 1 - Math.abs(periodicFbm2D(u, v, 10, 10, 3, 353) * 2 - 1);
+      const grain = periodicFbm2D(u, v, 12, 2, 3, 503);
+      const fine = periodicFbm2D(u, v, 28, 4, 2, 709);
+      const charGrid = periodicFbm2D(u, v, 14, 18, 3, 977);
+      const fissure = 1 - Math.abs(periodicFbm2D(u, v, 16, 22, 3, 1217) * 2 - 1);
+      const microPore = periodicFbm2D(u, v, 24, 24, 2, 1483);
 
-      // Dark burnt-crimson sulfur traces near lower collar -> porous matte charcoal carbon across burnt crown
-      const crimson = (1 - charGrad) * (0.55 + 0.45 * blister);
-      const poreDark = smoothstep(0.28, 0.72, pit);
-      const r = (0.045 + blister * 0.055 + crimson * 0.16) * (0.65 + 0.45 * poreDark);
-      const g = (0.036 + blister * 0.040 + crimson * 0.030) * (0.65 + 0.45 * poreDark);
-      const b = (0.035 + blister * 0.036 + crimson * 0.025) * (0.65 + 0.45 * poreDark);
+      // Warm pale aspen wood (#d8b588 -> #ba9162) with longitudinal fiber striation
+      let r = 0.78 + (grain - 0.5) * 0.17 + (fine - 0.5) * 0.055;
+      let g = 0.63 + (grain - 0.5) * 0.14 + (fine - 0.5) * 0.042;
+      let b = 0.44 + (grain - 0.5) * 0.11 + (fine - 0.5) * 0.032;
 
-      // Glowing ember pores & thin glowing cracks along the pyrolysis boundary (warm amber-orange, never neon)
-      const glowCrack = smoothstep(0.80, 0.97, fissure) * (0.35 + 0.65 * ringZone);
-      const glowPit = smoothstep(0.78, 0.94, blister * 0.6 + pit * 0.4) * ringZone;
-      const eMag = clamp01(glowCrack * 0.95 + glowPit * 0.55);
+      // Toasted amber-brown pyrolysis transition below the carbonized collar
+      const toastAmt = toastMask * (0.85 + 0.15 * grain);
+      r = r * (1 - toastAmt * 0.60) + 0.21 * (toastAmt * 0.60);
+      g = g * (1 - toastAmt * 0.72) + 0.095 * (toastAmt * 0.72);
+      b = b * (1 - toastAmt * 0.82) + 0.042 * (toastAmt * 0.82);
+
+      // Deep porous blackened charcoal carbon collar with subtle silvery-gray ash dusting on char ridges
+      const charRidge = smoothstep(0.35, 0.80, charGrid);
+      const ashDust = smoothstep(0.68, 0.94, microPore) * charMask * (1 - hotLip * 0.6) * 0.055;
+      const charR = 0.036 + charRidge * 0.036 + ashDust;
+      const charG = 0.032 + charRidge * 0.030 + ashDust;
+      const charB = 0.031 + charRidge * 0.028 + ashDust;
+      r = r * (1 - charMask) + charR * charMask;
+      g = g * (1 - charMask) + charG * charMask;
+      b = b * (1 - charMask) + charB * charMask;
+
+      // Glowing incandescent micro-ember fissures & smoldering carbon lip right at the neck/head junction
+      const crackSharp = smoothstep(0.76, 0.97, fissure);
+      const crackHot = crackSharp * emberCollar;
+      const lipGlow = (0.35 + 0.65 * smoothstep(0.45, 0.88, charGrid)) * hotLip;
+      const emberHeat = clamp01(crackHot * 0.95 + lipGlow * 0.72);
+
+      // Slight diffuse warmth inside glowing cracks
+      r += emberHeat * 0.14;
+      g += emberHeat * 0.04;
+
+      // Blackbody ember emissive: hairline crack centers glow molten amber-gold, edges glow deep cherry-orange
+      const hotCore = smoothstep(0.48, 0.95, emberHeat);
+      const er = clamp01(emberHeat * 1.0);
+      const eg = clamp01(emberHeat * (0.20 + 0.44 * hotCore));
+      const eb = clamp01(emberHeat * (0.012 + 0.11 * hotCore * hotCore));
+
+      // Height relief: gentle wood grain on handle, cracked alligator-charred relief at collar
+      const woodH = 0.50 + (grain - 0.5) * 0.24 + (fine - 0.5) * 0.14;
+      const charH = 0.48 + (charRidge - 0.5) * 0.42 - crackSharp * 0.36;
+      const hVal = clamp01(woodH * (1 - charMask) + charH * charMask);
+      const bByte = Math.round(hVal * 255);
 
       const idx = (y * w + x) * 4;
       albedo[idx] = Math.round(clamp01(r) * 255);
@@ -338,10 +398,15 @@ function createMatchHeadTextures() {
       albedo[idx + 2] = Math.round(clamp01(b) * 255);
       albedo[idx + 3] = 255;
 
-      emissive[idx] = Math.round(clamp01(eMag * 1.0) * 255);
-      emissive[idx + 1] = Math.round(clamp01(eMag * 0.44) * 255);
-      emissive[idx + 2] = Math.round(clamp01(eMag * 0.06) * 255);
+      emissive[idx] = Math.round(er * 255);
+      emissive[idx + 1] = Math.round(eg * 255);
+      emissive[idx + 2] = Math.round(eb * 255);
       emissive[idx + 3] = 255;
+
+      bump[idx] = bByte;
+      bump[idx + 1] = bByte;
+      bump[idx + 2] = bByte;
+      bump[idx + 3] = 255;
     }
   }
 
@@ -361,7 +426,107 @@ function createMatchHeadTextures() {
   emissiveMap.minFilter = THREE.LinearFilter;
   emissiveMap.needsUpdate = true;
 
-  return { albedoMap, emissiveMap };
+  const bumpMap = new THREE.DataTexture(bump, w, h, THREE.RGBAFormat);
+  if (THREE.NoColorSpace !== undefined) bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.ClampToEdgeWrapping;
+  bumpMap.magFilter = THREE.LinearFilter;
+  bumpMap.minFilter = THREE.LinearFilter;
+  bumpMap.needsUpdate = true;
+
+  return { albedoMap, emissiveMap, bumpMap };
+}
+
+/**
+ * Procedural blistered charred sulfur-carbon match head textures:
+ * - albedoMap: oxidized burnt-crimson lower sulfur crust fading into porous blackened charcoal slag & faint ash tips
+ * - emissiveMap: glowing blackbody orange-gold micro-ember fissures concentrated at the head/neck combustion ring
+ * - bumpMap: volcanic slag craters, blisters, and thermal fracture seams
+ */
+function createMatchHeadTextures() {
+  const w = 192;
+  const h = 192;
+  const albedo = new Uint8Array(w * h * 4);
+  const emissive = new Uint8Array(w * h * 4);
+  const bump = new Uint8Array(w * h * 4);
+
+  for (let y = 0; y < h; y++) {
+    const v = y / (h - 1); // 0 = bottom collar joining charred wood neck, 1 = top apex inside dark pyrolysis core
+    const charGrad = smoothstep(0.08, 0.64, v);
+    const collarZone = smoothstep(0.0, 0.14, v) * (1 - smoothstep(0.24, 0.56, v));
+    const crownZone = smoothstep(0.18, 0.42, v) * (1 - smoothstep(0.66, 0.94, v));
+
+    for (let x = 0; x < w; x++) {
+      const u = x / w;
+      const blister = periodicFbm2D(u, v, 8, 8, 3, 613);
+      const pit = periodicFbm2D(u, v, 20, 20, 2, 829);
+      const fissure1 = 1 - Math.abs(periodicFbm2D(u, v, 10, 10, 3, 353) * 2 - 1);
+      const fissure2 = 1 - Math.abs(periodicFbm2D(u, v, 22, 22, 2, 1301) * 2 - 1);
+
+      // Oxidized burnt-crimson sulfur crust near lower collar -> porous matte charcoal slag with micro ash speckling
+      const crimson = (1 - charGrad) * (0.48 + 0.52 * blister);
+      const poreShade = 0.58 + 0.46 * smoothstep(0.24, 0.76, pit);
+      const ashSpeck = smoothstep(0.74, 0.95, blister * 0.55 + pit * 0.45) * charGrad * 0.065;
+      const r = (0.038 + blister * 0.048 + crimson * 0.17 + ashSpeck) * poreShade;
+      const g = (0.032 + blister * 0.036 + crimson * 0.026 + ashSpeck) * poreShade;
+      const b = (0.031 + blister * 0.034 + crimson * 0.022 + ashSpeck) * poreShade;
+
+      // Crisp incandescent micro-ember fissures concentrated at the head/neck combustion ring + sparse crown veins
+      const mainCrack = smoothstep(0.78, 0.97, fissure1);
+      const microCrack = smoothstep(0.84, 0.985, fissure2);
+      const slagPore = smoothstep(0.76, 0.94, blister * 0.55 + pit * 0.45);
+      const eRing = (mainCrack * 0.95 + microCrack * 0.55 + slagPore * 0.45) * collarZone;
+      const eCrown = (mainCrack * 0.52 + microCrack * 0.35 + slagPore * 0.25) * crownZone;
+      const eMag = clamp01(eRing * 1.15 + eCrown * 0.72);
+      const eHot = smoothstep(0.50, 0.96, eMag);
+
+      // Height relief: puffed slag blisters carved by pits & sharp thermal fissures
+      const hVal = clamp01(0.45 + blister * 0.45 - (1 - poreShade) * 0.28 - mainCrack * 0.30 - microCrack * 0.14);
+      const bByte = Math.round(hVal * 255);
+
+      const idx = (y * w + x) * 4;
+      albedo[idx] = Math.round(clamp01(r) * 255);
+      albedo[idx + 1] = Math.round(clamp01(g) * 255);
+      albedo[idx + 2] = Math.round(clamp01(b) * 255);
+      albedo[idx + 3] = 255;
+
+      emissive[idx] = Math.round(clamp01(eMag * 1.0) * 255);
+      emissive[idx + 1] = Math.round(clamp01(eMag * (0.22 + 0.42 * eHot)) * 255);
+      emissive[idx + 2] = Math.round(clamp01(eMag * (0.015 + 0.12 * eHot * eHot)) * 255);
+      emissive[idx + 3] = 255;
+
+      bump[idx] = bByte;
+      bump[idx + 1] = bByte;
+      bump[idx + 2] = bByte;
+      bump[idx + 3] = 255;
+    }
+  }
+
+  const albedoMap = new THREE.DataTexture(albedo, w, h, THREE.RGBAFormat);
+  albedoMap.colorSpace = THREE.SRGBColorSpace;
+  albedoMap.wrapS = THREE.RepeatWrapping;
+  albedoMap.wrapT = THREE.ClampToEdgeWrapping;
+  albedoMap.magFilter = THREE.LinearFilter;
+  albedoMap.minFilter = THREE.LinearFilter;
+  albedoMap.needsUpdate = true;
+
+  const emissiveMap = new THREE.DataTexture(emissive, w, h, THREE.RGBAFormat);
+  emissiveMap.colorSpace = THREE.SRGBColorSpace;
+  emissiveMap.wrapS = THREE.RepeatWrapping;
+  emissiveMap.wrapT = THREE.ClampToEdgeWrapping;
+  emissiveMap.magFilter = THREE.LinearFilter;
+  emissiveMap.minFilter = THREE.LinearFilter;
+  emissiveMap.needsUpdate = true;
+
+  const bumpMap = new THREE.DataTexture(bump, w, h, THREE.RGBAFormat);
+  if (THREE.NoColorSpace !== undefined) bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.ClampToEdgeWrapping;
+  bumpMap.magFilter = THREE.LinearFilter;
+  bumpMap.minFilter = THREE.LinearFilter;
+  bumpMap.needsUpdate = true;
+
+  return { albedoMap, emissiveMap, bumpMap };
 }
 
 /**
@@ -401,460 +566,712 @@ function buildMetricVolumeProxy() {
 }
 
 /**
- * Fullscreen bilinear composite material for blending the half-res cached volumetric flame RT onto the main framebuffer.
- * Samples premultiplied (sRGB_premul, alpha) with ZERO double tonemapping and ZERO dark-edge fringe!
+ * Fullscreen bilinear composite material (portable WebGPU/WebGL2 TSL MeshBasicNodeMaterial) for blending the
+ * adaptive-resolution cached volumetric flame RT onto the active framebuffer with premultiplied alpha.
+ * Uses `TSL.screenUV` (matching WebGPURenderer's own `_renderOutput` quad) so `TextureNode.setupUV()` aligns
+ * top-left WebGPU RenderTargets and bottom-left WebGL2 RenderTargets upright with zero double-flip!
  */
 function createFlameCompositeMaterial() {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uFlameTex: { value: null },
-    },
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = vec4(position.xy, 0.0, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      precision highp float;
-      uniform sampler2D uFlameTex;
-      varying vec2 vUv;
-      void main() {
-        vec4 c = texture2D(uFlameTex, vUv);
-        if (c.a < 0.002 && dot(c.rgb, c.rgb) < 1e-5) discard;
-        gl_FragColor = c;
-      }
-    `,
+  const placeholderTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
+  placeholderTex.needsUpdate = true;
+
+  const uFlameTex = TSL.texture(placeholderTex);
+  const material = new THREE.MeshBasicNodeMaterial({
     transparent: true,
     depthTest: false,
     depthWrite: false,
+    toneMapped: false,
     blending: THREE.CustomBlending,
     blendEquation: THREE.AddEquation,
     blendSrc: THREE.OneFactor,
     blendDst: THREE.OneMinusSrcAlphaFactor,
   });
+
+  material.vertexNode = TSL.vec4(TSL.positionGeometry.xy, TSL.float(0.0), TSL.float(1.0));
+  material.fragmentNode = TSL.Fn(() => {
+    const c = uFlameTex.sample(TSL.screenUV).toVar();
+    TSL.If(c.a.lessThan(0.002).and(TSL.dot(c.rgb, c.rgb).lessThan(1e-5)), () => {
+      TSL.Discard();
+    });
+    return c;
+  })();
+
+  material.uniforms = {
+    uFlameTex,
+  };
+  material.userData._placeholderTex = placeholderTex;
+  return material;
 }
 
 /**
- * Option C — Single-Pass 32-Step Physical Volumetric Radiative-Transfer Match Flame Shader:
- * - Hardware-interpolated 64^3 WebGL2 sampler3D curl + ridged turbulence (2 fetches/step, 0 UV seams)
+ * Option C — Single-Pass 36-Step Physical Volumetric Radiative-Transfer Match Flame Shader (Portable WebGPU/WebGL2 TSL):
+ * - Hardware-interpolated 64^3 sampler3D curl + ridged turbulence (2 explicit-LOD `.level(0)` fetches/step, 0 UV seams)
  * - Exact solid occlusion against tilted match head + wooden shaft SDF (FrontSide proxy -> blue sheath wraps IN FRONT of head!)
  * - Analytic ray-capsule occlusion against cigarette cylinder so flame naturally occludes behind the cigarette
- * - Thermal wall quenching gap + thin hollow CH* cobalt-blue reaction sheath wrapping head & upper charred wood neck
- * - Curved-dome dark pyrolysis vapor hollow (kills horizontal shelf!)
- * - Kirchhoff self-clamping Planckian soot luminescence (1150–1650K warm ivory-gold to fiery orange, zero clipped LED white)
- * - Traveling Kelvin-Helmholtz buoyancy puffing waves (10–14 Hz) + O(1) perimeter scatter halo before ONE single ACESFilmic pass
+ * - Thermal wall quenching gap + continuous upward-tapering CH* & C2* sapphire-cyan sleeve with warm amber overlap bridge
+ * - Curved dome-hugging dark pyrolysis vapor hollow (zero horizontal shelf)
+ * - Kirchhoff self-clamping Planckian soot luminescence (1050–1950K overlapping ramp, silky upper tips, zero flat white clipping)
+ * - Traveling Kelvin-Helmholtz buoyancy puffing waves (10–14 Hz) + occluder-aware O(1) scatter halo
+ * - Optional inline Hill ACESFilmic + IEC sRGB encoding (`uOffscreenEncode`) for RGBA8 RT fallback; linear HDR output on HalfFloat RT
  */
 function createPhotorealisticFlameMaterial(volumeTex) {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uNoise3D: { value: volumeTex },
-      uTime: { value: 0 },
-      uAdvect: { value: 0 },
-      uIntensity: { value: 1 },
-      uSteps: { value: 20 },
-      uFlameHeight: { value: 2.02 },
-      uBaseRadius: { value: 0.275 },
-      uPuffPhase: { value: 0 },
-      uPuffAmp: { value: 0.6 },
-      uSurge: { value: 0 },
-      uTurbBoost: { value: 1.0 },
-      uContact: { value: 0 },
-      uBend: { value: new THREE.Vector2(0, 0) },
-      uDraft: { value: new THREE.Vector2(0, 0) },
-      uNeckBaseXZ: { value: new THREE.Vector2(0.16, 0) },
-      uHeadApexXZ: { value: new THREE.Vector2(-0.14, 0) },
-      uInvModel: { value: new THREE.Matrix4() },
-      uStickFromFlame: { value: new THREE.Matrix4() },
-      uCigA: { value: new THREE.Vector3(0, 0, 0) },
-      uCigB: { value: new THREE.Vector3(-8, 0, 0) },
-      uCigR: { value: 0.0 },
-      uHaloPulse: { value: 1.0 },
-      uOffscreenEncode: { value: 0.0 },
-      uExposure: { value: 1.08 },
-    },
-    vertexShader: /* glsl */ `
-      varying vec3 vWorldPos;
-      void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      precision highp float;
-      precision highp sampler3D;
+  const uTime = TSL.uniform(0);
+  const uAdvect = TSL.uniform(0);
+  const uIntensity = TSL.uniform(1);
+  const uSteps = TSL.uniform(20, 'int');
+  const uFlameHeight = TSL.uniform(2.02);
+  const uBaseRadius = TSL.uniform(0.275);
+  const uPuffPhase = TSL.uniform(0);
+  const uPuffAmp = TSL.uniform(0.6);
+  const uSurge = TSL.uniform(0);
+  const uTurbBoost = TSL.uniform(1.0);
+  const uContact = TSL.uniform(0);
+  const uBend = TSL.uniform(new THREE.Vector2(0, 0));
+  const uDraft = TSL.uniform(new THREE.Vector2(0, 0));
+  const uNeckBaseXZ = TSL.uniform(new THREE.Vector2(0.16, 0));
+  const uHeadApexXZ = TSL.uniform(new THREE.Vector2(-0.14, 0));
+  const uInvModel = TSL.uniform(new THREE.Matrix4());
+  const uStickFromFlame = TSL.uniform(new THREE.Matrix4());
+  const uCigA = TSL.uniform(new THREE.Vector3(0, 0, 0));
+  const uCigB = TSL.uniform(new THREE.Vector3(-8, 0, 0));
+  const uCigR = TSL.uniform(0.0);
+  const uHaloPulse = TSL.uniform(1.0);
+  const uOffscreenEncode = TSL.uniform(0.0);
+  const uExposure = TSL.uniform(1.08);
 
-      uniform sampler3D uNoise3D;
-      uniform float uTime;
-      uniform float uAdvect;
-      uniform float uIntensity;
-      uniform int uSteps;
-      uniform float uFlameHeight;
-      uniform float uBaseRadius;
-      uniform float uPuffPhase;
-      uniform float uPuffAmp;
-      uniform float uSurge;
-      uniform float uTurbBoost;
-      uniform float uContact;
-      uniform vec2 uBend;
-      uniform vec2 uDraft;
-      uniform vec2 uNeckBaseXZ;
-      uniform vec2 uHeadApexXZ;
-      uniform mat4 uInvModel;
-      uniform mat4 uStickFromFlame;
-      uniform vec3 uCigA;
-      uniform vec3 uCigB;
-      uniform float uCigR;
-      uniform float uHaloPulse;
-      uniform float uOffscreenEncode;
-      uniform float uExposure;
+  const uniforms = {
+    uNoise3D: { value: volumeTex },
+    uTime,
+    uAdvect,
+    uIntensity,
+    uSteps,
+    uFlameHeight,
+    uBaseRadius,
+    uPuffPhase,
+    uPuffAmp,
+    uSurge,
+    uTurbBoost,
+    uContact,
+    uBend,
+    uDraft,
+    uNeckBaseXZ,
+    uHeadApexXZ,
+    uInvModel,
+    uStickFromFlame,
+    uCigA,
+    uCigB,
+    uCigR,
+    uHaloPulse,
+    uOffscreenEncode,
+    uExposure,
+  };
 
-      varying vec3 vWorldPos;
+  // WGSL-safe helper: monotonic smoothstep(low, high, x) where low < high always!
+  const ssUp = (lo, hi, x) => TSL.smoothstep(lo, hi, x);
+  const ssDown = (lo, hi, x) => TSL.float(1.0).sub(TSL.smoothstep(lo, hi, x));
+  const safePow = (base, exp) => TSL.pow(TSL.max(base, 1e-5), exp);
 
-      // Exact Three.js Hill ACESFilmic + IEC sRGB encoding for offscreen RGBA8 RT pass
-      // (WebGLRenderer disables <tonemapping_fragment> & <colorspace_fragment> on RenderTargets!)
-      const mat3 ACES_IN = mat3(
-        vec3( 0.59719, 0.07600, 0.02840 ),
-        vec3( 0.35458, 0.90834, 0.13383 ),
-        vec3( 0.04823, 0.01566, 0.83777 )
-      );
-      const mat3 ACES_OUT = mat3(
-        vec3(  1.60475, -0.10208, -0.00327 ),
-        vec3( -0.53108,  1.10813, -0.07276 ),
-        vec3( -0.07367, -0.00605,  1.07602 )
-      );
-      vec3 rrtOdtFit(vec3 v) {
-        vec3 a = v * (v + 0.0245786) - 0.000090537;
-        vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
-        return a / b;
-      }
-      vec3 encodeAcesSrgb(vec3 col, float exposure) {
-        col *= exposure / 0.6;
-        col = ACES_OUT * rrtOdtFit(ACES_IN * col);
-        col = clamp(col, 0.0, 1.0);
-        return mix(
-          pow(col, vec3(0.41666)) * 1.055 - vec3(0.055),
-          col * 12.92,
-          vec3(lessThanEqual(col, vec3(0.0031308)))
-        );
-      }
+  // Hill ACESFilmic + IEC sRGB OETF (strictly WGSL-safe pow base) for RGBA8 offscreen RT path
+  const encodeAcesSrgb = TSL.Fn(([col, exposure]) => {
+    const acesCol = TSL.acesFilmicToneMapping(col, exposure).clamp(0.0, 1.0);
+    const srgbHigh = TSL.pow(TSL.max(acesCol, TSL.vec3(1e-5)), TSL.vec3(0.41666)).mul(1.055).sub(0.055);
+    const srgbLow = acesCol.mul(12.92);
+    return TSL.mix(srgbHigh, srgbLow, acesCol.lessThanEqual(0.0031308));
+  });
 
-      // Spatially uniform Interleaved Gradient Noise (Jimenez) for clean banding-free stepping
-      float ign(vec2 p) {
-        return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-      }
+  // Jimenez Interleaved Gradient Noise for banding-free raymarch jitter
+  const ign = (p) => TSL.fract(TSL.float(52.9829189).mul(TSL.fract(TSL.dot(p, TSL.vec2(0.06711056, 0.00583715)))));
 
-      // Solid matchstick SDF in stick-local space (matches buildMatchHeadGeometry + beveled wood shaft)
-      float sdMatchHead(vec3 ps) {
-        vec3 q = (ps - vec3(0.0, 0.02, 0.0)) / vec3(0.148, 0.218, 0.148);
-        return (length(q) - 1.0) * 0.148;
-      }
+  // Solid matchstick SDFs in stick-local space (matches buildMatchHeadGeometry + tapered wood shaft)
+  const sdMatchHead = (ps) => {
+    const q = ps.sub(TSL.vec3(0.0, 0.02, 0.0)).div(TSL.vec3(0.148, 0.218, 0.148));
+    return TSL.length(q).sub(1.0).mul(0.148);
+  };
 
-      float sdWoodShaft(vec3 ps) {
-        vec3 b = vec3(0.074, 2.30, 0.074);
-        vec3 q = abs(ps - vec3(0.0, -2.34, 0.0)) - b;
-        return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - 0.008;
-      }
+  const sdWoodShaft = (ps) => {
+    const neckPinch = TSL.float(1.0).sub(TSL.float(0.14).mul(ssUp(-0.36, -0.06, ps.y)));
+    const b = TSL.vec3(TSL.float(0.074).mul(neckPinch), TSL.float(1.65), TSL.float(0.074).mul(neckPinch));
+    const q = TSL.abs(ps.sub(TSL.vec3(0.0, -1.73, 0.0))).sub(b);
+    return TSL.length(TSL.max(q, TSL.vec3(0.0)))
+      .add(TSL.min(TSL.max(q.x, TSL.max(q.y, q.z)), 0.0))
+      .sub(0.008);
+  };
 
-      float sdSolidMatch(vec3 ps) {
-        return min(sdMatchHead(ps), sdWoodShaft(ps));
-      }
+  const sdSolidMatch = (ps) => TSL.min(sdMatchHead(ps), sdWoodShaft(ps));
 
-      // Tight metric bounding cylinder intersection: radius 0.64, y ∈ [-0.46, +2.42]
-      vec2 intersectCylinder(vec3 ro, vec3 rd) {
-        float R = 0.64;
-        float a = dot(rd.xz, rd.xz);
-        float b = dot(ro.xz, rd.xz);
-        float c = dot(ro.xz, ro.xz) - R * R;
-        float disc = b * b - a * c;
-        if (disc < 0.0) return vec2(1.0, -1.0);
-        float sq = sqrt(max(0.0, disc));
-        float invA = 1.0 / max(a, 1e-5);
-        float t0 = (-b - sq) * invA;
-        float t1 = (-b + sq) * invA;
+  // Tight metric bounding cylinder intersection: radius 0.64, y ∈ [-0.46, +2.42]
+  const intersectCylinder = TSL.Fn(([ro, rd]) => {
+    const out = TSL.vec2(1.0, -1.0).toVar();
+    const R = TSL.float(0.64);
+    const a = TSL.dot(rd.xz, rd.xz);
+    const b = TSL.dot(ro.xz, rd.xz);
+    const c = TSL.dot(ro.xz, ro.xz).sub(R.mul(R));
+    const disc = b.mul(b).sub(a.mul(c)).toVar();
+    TSL.If(disc.greaterThanEqual(0.0), () => {
+      const sq = TSL.sqrt(TSL.max(0.0, disc));
+      const invA = TSL.float(1.0).div(TSL.max(a, 1e-5));
+      const t0Cyl = b.negate().sub(sq).mul(invA);
+      const t1Cyl = b.negate().add(sq).mul(invA);
 
-        float safeDy = abs(rd.y) < 1e-5 ? (rd.y < 0.0 ? -1e-5 : 1e-5) : rd.y;
-        float ty0 = (-0.46 - ro.y) / safeDy;
-        float ty1 = (2.42 - ro.y) / safeDy;
-        t0 = max(max(t0, min(ty0, ty1)), 0.0);
-        t1 = min(t1, max(ty0, ty1));
-        return vec2(t0, t1);
-      }
+      const fallbackDy = TSL.select(rd.y.lessThan(0.0), TSL.float(-1e-5), TSL.float(1e-5));
+      const safeDy = TSL.select(TSL.abs(rd.y).lessThan(1e-5), fallbackDy, rd.y);
+      const ty0 = TSL.float(-0.46).sub(ro.y).div(safeDy);
+      const ty1 = TSL.float(2.42).sub(ro.y).div(safeDy);
+      const t0 = TSL.max(TSL.max(t0Cyl, TSL.min(ty0, ty1)), 0.0);
+      const t1 = TSL.min(t1Cyl, TSL.max(ty0, ty1));
+      out.assign(TSL.vec2(t0, t1));
+    });
+    return out;
+  });
 
-      // Analytic ray-capsule nearest positive hit (Inigo Quilez) for cigarette occlusion
-      float intersectCapsule(vec3 ro, vec3 rd, vec3 pa, vec3 pb, float r) {
-        vec3 ba = pb - pa;
-        vec3 oa = ro - pa;
-        float baba = dot(ba, ba);
-        if (baba < 1e-5 || r <= 0.001) return 1e9;
-        float bard = dot(ba, rd);
-        float baoa = dot(ba, oa);
-        float rdoa = dot(rd, oa);
-        float oaoa = dot(oa, oa);
-        float a = baba - bard * bard;
-        float b = baba * rdoa - baoa * bard;
-        float c = baba * oaoa - baoa * baoa - r * r * baba;
-        float h = b * b - a * c;
-        if (h >= 0.0) {
-          float t = (-b - sqrt(max(0.0, h))) / max(a, 1e-5);
-          float y = baoa + t * bard;
-          if (y > 0.0 && y < baba && t > 0.0) return t;
-          vec3 oc = (y <= 0.0) ? oa : (ro - pb);
-          float b2 = dot(rd, oc);
-          float c2 = dot(oc, oc) - r * r;
-          float h2 = b2 * b2 - c2;
-          if (h2 > 0.0) {
-            float ts = -b2 - sqrt(max(0.0, h2));
-            if (ts > 0.0) return ts;
-          }
-        }
-        return 1e9;
-      }
+  // Analytic ray-capsule nearest positive hit (Inigo Quilez) for cigarette occlusion
+  const intersectCapsule = TSL.Fn(([ro, rd, pa, pb, r]) => {
+    const hitT = TSL.float(1e9).toVar();
+    const ba = pb.sub(pa);
+    const oa = ro.sub(pa);
+    const baba = TSL.dot(ba, ba);
+    TSL.If(baba.greaterThanEqual(1e-5).and(r.greaterThan(0.001)), () => {
+      const bard = TSL.dot(ba, rd);
+      const baoa = TSL.dot(ba, oa);
+      const rdoa = TSL.dot(rd, oa);
+      const oaoa = TSL.dot(oa, oa);
+      const a = baba.sub(bard.mul(bard));
+      const b = baba.mul(rdoa).sub(baoa.mul(bard));
+      const c = baba.mul(oaoa).sub(baoa.mul(baoa)).sub(r.mul(r).mul(baba));
+      const h = b.mul(b).sub(a.mul(c));
+      TSL.If(h.greaterThanEqual(0.0), () => {
+        const tCyl = b.negate().sub(TSL.sqrt(TSL.max(0.0, h))).div(TSL.max(a, 1e-5));
+        const y = baoa.add(tCyl.mul(bard));
+        TSL.If(y.greaterThan(0.0).and(y.lessThan(baba)).and(tCyl.greaterThan(0.0)), () => {
+          hitT.assign(tCyl);
+        }).Else(() => {
+          const oc = TSL.select(y.lessThanEqual(0.0), oa, ro.sub(pb));
+          const b2 = TSL.dot(rd, oc);
+          const c2 = TSL.dot(oc, oc).sub(r.mul(r));
+          const h2 = b2.mul(b2).sub(c2);
+          TSL.If(h2.greaterThan(0.0), () => {
+            const ts = b2.negate().sub(TSL.sqrt(TSL.max(0.0, h2)));
+            TSL.If(ts.greaterThan(0.0), () => {
+              hitT.assign(ts);
+            });
+          });
+        });
+      });
+    });
+    return hitT;
+  });
 
-      // Shortest distance from ray (ro, rd) to segment [pA, pB] for O(1) scatter halo
-      float raySegmentDist2(vec3 ro, vec3 rd, vec3 pA, vec3 pB) {
-        vec3 u = pB - pA;
-        vec3 w = ro - pA;
-        float a = dot(rd, rd);
-        float b = dot(rd, u);
-        float c = dot(u, u);
-        float d = dot(rd, w);
-        float e = dot(u, w);
-        float denom = max(a * c - b * b, 1e-5);
-        float sN = clamp((a * e - b * d) / denom, 0.0, 1.0);
-        float tN = max(0.0, (b * sN - d) / max(a, 1e-5));
-        vec3 diff = (ro + rd * tN) - (pA + u * sN);
-        return dot(diff, diff);
-      }
+  // Shortest distance^2 and ray parameter tN from ray (ro, rd) to segment [pA, pB] for occluded O(1) scatter halo
+  const raySegmentDist2 = TSL.Fn(([ro, rd, pA, pB]) => {
+    const u = pB.sub(pA);
+    const w = ro.sub(pA);
+    const a = TSL.dot(rd, rd);
+    const b = TSL.dot(rd, u);
+    const c = TSL.dot(u, u);
+    const d = TSL.dot(rd, w);
+    const e = TSL.dot(u, w);
+    const denom = TSL.max(a.mul(c).sub(b.mul(b)), 1e-5);
+    const sN = TSL.clamp(a.mul(e).sub(b.mul(d)).div(denom), 0.0, 1.0);
+    const tN = TSL.max(0.0, b.mul(sN).sub(d).div(TSL.max(a, 1e-5)));
+    const diff = ro.add(rd.mul(tN)).sub(pA.add(u.mul(sN)));
+    return TSL.vec2(TSL.dot(diff, diff), tN);
+  });
 
-      void main() {
-        if (uIntensity <= 0.005) discard;
-
-        // Metric flame-local ray (zero non-uniform distortion)
-        vec3 ro = (uInvModel * vec4(cameraPosition, 1.0)).xyz;
-        vec3 wpLocal = (uInvModel * vec4(vWorldPos, 1.0)).xyz;
-        vec3 rd = normalize(wpLocal - ro + vec3(1e-5));
-
-        vec2 hit = intersectCylinder(ro, rd);
-        if (hit.x >= hit.y) discard;
-
-        // 1. Exact solid occlusion against tilted match head + wood shaft (9-step sphere trace)
-        float tMax = hit.y;
-        float ts = hit.x;
-        for (int s = 0; s < 9; s++) {
-          vec3 pTest = ro + rd * ts;
-          vec3 psTest = (uStickFromFlame * vec4(pTest, 1.0)).xyz;
-          float dS = sdSolidMatch(psTest);
-          if (dS < 0.003) {
-            tMax = min(tMax, ts);
-            break;
-          }
-          ts += max(dS, 0.015);
-          if (ts >= tMax) break;
-        }
-
-        // 2. Analytic occlusion against cigarette cylinder so dragging match behind cigarette hides flame cleanly
-        if (uCigR > 0.01) {
-          float tCig = intersectCapsule(ro, rd, uCigA, uCigB, uCigR);
-          if (tCig < tMax) tMax = tCig;
-        }
-
-        if (tMax <= hit.x + 0.002) discard;
-
-        // Adaptive step count (18..28 by camera distance) + early empty-space skip (~60% fewer 3D texture fetches!)
-        int steps = clamp(uSteps, 14, 28);
-        float span = tMax - hit.x;
-        float ds = span / float(steps);
-        float jitter = ign(gl_FragCoord.xy);
-        float t = hit.x + jitter * ds;
-
-        vec3 L_lin = vec3(0.0);
-        float T = 1.0;
-
-        float H = max(0.85, uFlameHeight);
-
-        for (int i = 0; i < 28; i++) {
-          if (i >= steps) break;
-          vec3 p = ro + rd * t;
-          float u = clamp((p.y + 0.28) / H, 0.0, 1.0);
-
-          if (u > 0.002 && u < 0.998) {
-            vec3 ps = (uStickFromFlame * vec4(p, 1.0)).xyz;
-            float dSolid = sdSolidMatch(ps);
-
-            if (dSolid > 0.002) {
-              float u2 = u * u;
-              vec2 neckAnchor = mix(uNeckBaseXZ, uHeadApexXZ, smoothstep(-0.30, 0.16, p.y));
-              float travelPhase = uPuffPhase - u * 6.4;
-              float swayWaveX = sin(travelPhase) * 0.036 * uPuffAmp * smoothstep(0.16, 0.96, u);
-              float swayWaveZ = cos(travelPhase * 0.78 + 0.6) * 0.028 * uPuffAmp * smoothstep(0.16, 0.96, u);
-              float contactCurl = uContact * smoothstep(0.42, 0.98, u) * 0.12;
-              vec2 plumeSway = (uBend + vec2(contactCurl, 0.0)) * u2 + uDraft * u2 * 0.68 + vec2(swayWaveX, swayWaveZ);
-              vec2 centerXZ = mix(neckAnchor, plumeSway, smoothstep(-0.24, 0.30, p.y));
-              vec3 q = vec3(p.x - centerXZ.x, p.y, p.z - centerXZ.y);
-
-              float baseShape = pow(max(u, 0.0001), 0.44) * pow(max(1.0 - u, 0.0001), 1.18);
-              float approxR = max(0.018, uBaseRadius * 2.25 * baseShape);
-              float rRaw = length(q.xz);
-
-              // Cheap analytic empty-space skip BEFORE any 3D texture fetch!
-              if (rRaw > approxR * 1.48 + 0.16 && dSolid > 0.095) {
-                t += ds;
-                continue;
-              }
-
-              // 2-tap hardware-interpolated 64^3 3D curl + vertical filament turbulence
-              vec3 uv1 = vec3(q.x * 0.85, q.y * 0.42 - uAdvect * 0.42, q.z * 0.85);
-              vec4 n1 = texture(uNoise3D, uv1);
-              vec2 curl = n1.ba * 2.0 - 1.0;
-
-              float turbMask = smoothstep(0.16, 0.92, u);
-              float turbGain = mix(0.012, 0.21, turbMask) * uTurbBoost;
-              vec3 qw = q + vec3(curl.x, (n1.r - 0.5) * 0.50, curl.y) * turbGain;
-
-              vec3 uv2 = vec3(qw.x * 1.90 + 0.31, qw.y * 0.92 - uAdvect * 0.76, qw.z * 1.90 + 0.17);
-              vec4 n2 = texture(uNoise3D, uv2);
-
-              float puffWave = sin(travelPhase + (n1.r - 0.5) * 1.2) + 0.22 * sin(travelPhase * 2.0 + 0.8);
-              float khPinch = 1.0 - 0.15 * uPuffAmp * puffWave * smoothstep(0.24, 0.88, u);
-              float contactFlare = 1.0 + uContact * smoothstep(0.45, 0.78, u) * (1.0 - smoothstep(0.78, 1.0, u)) * 0.16;
-              float R = max(0.018, approxR * khPinch * contactFlare);
-
-              float r = length(qw.xz);
-              float rn = r / R;
-
-              float quench = smoothstep(0.007, 0.036, dSolid);
-
-              float domeU = u - 0.17 * rn * rn - (n1.r - 0.5) * 0.055;
-              float hollowRad = 1.0 - smoothstep(0.16, 0.64, rn);
-              float hollowVert = smoothstep(0.03, 0.11, u) * (1.0 - smoothstep(0.17, 0.38, domeU));
-              float hollow = hollowRad * hollowVert;
-
-              float neckVert = smoothstep(-0.36, -0.06, ps.y) * (1.0 - smoothstep(0.12, 0.34, ps.y));
-              float blueHeadWrap = exp(-pow((dSolid - 0.036) / 0.024, 2.0)) * neckVert;
-              float blueSkirt = exp(-pow((rn - 0.93) / 0.115, 2.0))
-                * smoothstep(0.02, 0.11, u)
-                * (1.0 - smoothstep(0.20, 0.43, domeU));
-              float blueDens = (blueHeadWrap * 1.05 + blueSkirt * 1.10) * quench * uIntensity;
-              vec3 blueCol = mix(vec3(0.03, 0.22, 1.75), vec3(0.10, 0.64, 2.10), smoothstep(0.03, 0.32, u));
-
-              float sootStart = smoothstep(0.12, 0.29, domeU);
-              float sootEdge = smoothstep(1.06, 0.60, rn + (n2.r - 0.5) * 0.24 * turbMask);
-              float tipMask = smoothstep(1.02, 0.58, u + (n2.r - 0.5) * 0.28 + (n2.g - 0.5) * 0.20);
-              float wisp = mix(1.0, 0.52 + 0.96 * n2.g, smoothstep(0.32, 0.88, u));
-              float sigmaSoot = 5.4 * sootStart * sootEdge * tipMask * wisp * quench * (1.0 - 0.90 * hollow) * uIntensity;
-
-              float sigmaAbs = 1.55 * hollow * quench * uIntensity;
-
-              float temp = clamp(
-                (1.0 - smoothstep(0.26, 0.92, u)) * 0.56 +
-                (1.0 - clamp(rn, 0.0, 1.0)) * 0.36 +
-                smoothstep(0.22, 0.52, domeU) * 0.16 +
-                (n2.r - 0.5) * 0.18 +
-                0.10 * uSurge,
-                0.0, 1.0
-              );
-              vec3 c1150 = vec3(1.12, 0.14, 0.008);
-              vec3 c1400 = vec3(2.12, 0.62, 0.042);
-              vec3 c1550 = vec3(2.72, 1.48, 0.20);
-              vec3 c1650 = vec3(3.15, 2.30, 0.78);
-              vec3 B_soot = mix(c1150, c1400, smoothstep(0.0, 0.36, temp));
-              B_soot = mix(B_soot, c1550, smoothstep(0.32, 0.72, temp));
-              B_soot = mix(B_soot, c1650, smoothstep(0.70, 1.0, temp));
-
-              float sigmaT = sigmaSoot + sigmaAbs + blueDens * 0.06;
-              float stepT = exp(-sigmaT * ds);
-              float integ = (sigmaT > 1e-4) ? (1.0 - stepT) / sigmaT : ds;
-
-              vec3 jEmit =
-                sigmaSoot * B_soot +
-                sigmaAbs * vec3(0.14, 0.032, 0.005) +
-                blueDens * blueCol * 1.50;
-
-              L_lin += T * jEmit * integ;
-              T *= stepT;
-              if (T < 0.015) break;
-            }
-          }
-          t += ds;
-        }
-
-        // O(1) restrained atmospheric scatter halo around perimeter, smoothly faded before cylinder boundary
-        vec3 spineA = vec3(uHeadApexXZ.x * 0.4, 0.16, uHeadApexXZ.y * 0.4);
-        vec3 spineB = vec3(uBend.x * 0.45, H * 0.54, uBend.y * 0.45);
-        float dAxis2 = raySegmentDist2(ro, rd, spineA, spineB);
-        float edgeFade = smoothstep(0.38, 0.06, dAxis2);
-        float halo = (exp(-dAxis2 * 16.0) * 0.22 + exp(-dAxis2 * 6.5) * 0.08) * edgeFade;
-        L_lin += T * vec3(0.85, 0.34, 0.05) * halo * uIntensity * uHaloPulse;
-
-        float outAlpha = clamp(1.0 - T, 0.0, 1.0);
-        if (outAlpha < 0.002 && dot(L_lin, L_lin) < 1e-5) discard;
-
-        // ONE single ACESFilmic + sRGB pass for the entire volumetric flame!
-        // Offscreen RT uses explicit Hill ACES + sRGB to avoid RGBA8 HDR clipping; screen pass uses Three.js chunks.
-        if (uOffscreenEncode > 0.5) {
-          gl_FragColor = vec4(encodeAcesSrgb(L_lin, uExposure), outAlpha);
-        } else {
-          gl_FragColor = vec4(L_lin, outAlpha);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }
-      }
-    `,
+  const material = new THREE.MeshBasicNodeMaterial({
     transparent: true,
     depthTest: true,
     depthWrite: false,
     side: THREE.FrontSide,
+    toneMapped: false,
     blending: THREE.CustomBlending,
     blendEquation: THREE.AddEquation,
     blendSrc: THREE.OneFactor,
     blendDst: THREE.OneMinusSrcAlphaFactor,
   });
+
+  material.fragmentNode = TSL.Fn(() => {
+    TSL.If(uIntensity.lessThanEqual(0.005), () => {
+      TSL.Discard();
+    });
+
+    // Metric flame-local ray (zero non-uniform distortion)
+    const ro = uInvModel.mul(TSL.vec4(TSL.cameraPosition, 1.0)).xyz.toVar();
+    const wpLocal = uInvModel.mul(TSL.vec4(TSL.positionWorld, 1.0)).xyz;
+    const rd = TSL.normalize(wpLocal.sub(ro).add(TSL.vec3(1e-5))).toVar();
+
+    const hit = intersectCylinder(ro, rd).toVar();
+    TSL.If(hit.x.greaterThanEqual(hit.y), () => {
+      TSL.Discard();
+    });
+
+    // 1. Exact solid occlusion against tilted match head + wood shaft (9-step sphere trace)
+    const tMax = hit.y.toVar();
+    const hitSolid = TSL.bool(false).toVar();
+    const ts = hit.x.toVar();
+    TSL.Loop({ start: TSL.int(0), end: TSL.int(9), type: 'int', condition: '<' }, () => {
+      const pTest = ro.add(rd.mul(ts));
+      const psTest = uStickFromFlame.mul(TSL.vec4(pTest, 1.0)).xyz;
+      const dS = sdSolidMatch(psTest);
+      TSL.If(dS.lessThan(0.003), () => {
+        tMax.assign(TSL.min(tMax, ts));
+        hitSolid.assign(TSL.bool(true));
+        TSL.Break();
+      });
+      ts.addAssign(TSL.max(dS, 0.015));
+      TSL.If(ts.greaterThanEqual(tMax), () => {
+        TSL.Break();
+      });
+    });
+    const solidRimMask = TSL.select(hitSolid, TSL.float(0.0), TSL.float(1.0)).toVar();
+
+    // 2. Analytic occlusion against cigarette cylinder so dragging match behind cigarette hides flame cleanly
+    TSL.If(uCigR.greaterThan(0.01), () => {
+      const tCig = intersectCapsule(ro, rd, uCigA, uCigB, uCigR);
+      tMax.assign(TSL.min(tMax, tCig));
+    });
+
+    TSL.If(tMax.lessThanEqual(hit.x.add(0.002)), () => {
+      TSL.Discard();
+    });
+
+    // Adaptive step count (18 overview .. 36 deep macro) + early empty-space skip (~60% fewer 3D texture fetches!)
+    const steps = TSL.clamp(uSteps, TSL.int(14), TSL.int(36)).toVar();
+    const span = tMax.sub(hit.x);
+    const ds = span.div(TSL.float(steps)).toVar();
+    const jitter = ign(TSL.screenCoordinate.xy);
+    const t = hit.x.add(jitter.mul(ds)).toVar();
+
+    const L_lin = TSL.vec3(0.0).toVar();
+    const T = TSL.float(1.0).toVar();
+
+    const H = TSL.max(0.85, uFlameHeight).toVar();
+    const baseAnchor = TSL.mix(uNeckBaseXZ, uHeadApexXZ, 0.56).toVar();
+    const rdXZ = TSL.normalize(rd.xz.add(TSL.vec2(1e-5, 0.0))).toVar();
+
+    const c1050 = TSL.vec3(0.58, 0.042, 0.0012);
+    const c1450 = TSL.vec3(1.38, 0.290, 0.0090);
+    const c1720 = TSL.vec3(2.16, 0.890, 0.0580);
+    const c1950 = TSL.vec3(3.12, 1.980, 0.4600);
+
+    TSL.Loop({ start: TSL.int(0), end: TSL.int(36), type: 'int', condition: '<' }, ({ i }) => {
+      TSL.If(i.greaterThanEqual(steps), () => {
+        TSL.Break();
+      });
+
+      const p = ro.add(rd.mul(t)).toVar();
+      const u = TSL.clamp(p.y.add(0.28).div(H), 0.0, 1.0).toVar();
+
+      TSL.If(u.greaterThan(0.002).and(u.lessThan(0.998)), () => {
+        const ps = uStickFromFlame.mul(TSL.vec4(p, 1.0)).xyz.toVar();
+        const dSolid = sdSolidMatch(ps).toVar();
+
+        TSL.If(dSolid.greaterThan(0.002), () => {
+          const u2 = u.mul(u);
+          const travelPhase = uPuffPhase.sub(u.mul(6.8)).toVar();
+          const upperMask = ssUp(0.14, 0.94, u);
+          const swayWaveX = TSL.sin(travelPhase).mul(0.038).mul(uPuffAmp).mul(upperMask);
+          const swayWaveZ = TSL.cos(travelPhase.mul(0.78).add(0.6)).mul(0.030).mul(uPuffAmp).mul(upperMask);
+          const contactCurl = uContact.mul(ssUp(0.40, 0.98, u)).mul(0.13);
+          const plumeSway = uBend.add(TSL.vec2(contactCurl, 0.0)).mul(u2)
+            .add(uDraft.mul(u2).mul(0.72))
+            .add(TSL.vec2(swayWaveX, swayWaveZ));
+          const centerXZ = TSL.mix(baseAnchor, plumeSway, ssUp(-0.18, 0.36, p.y));
+          const q = TSL.vec3(p.x.sub(centerXZ.x), p.y, p.z.sub(centerXZ.y)).toVar();
+
+          // Sleek laminar teardrop belly tapering smoothly into sharper curling buoyant flame tips
+          const baseShape = safePow(u, 0.38).mul(safePow(TSL.float(1.0).sub(u), 1.24));
+          const approxR = TSL.max(0.016, uBaseRadius.mul(2.34).mul(baseShape)).toVar();
+          const rRaw = TSL.length(q.xz);
+
+          // Cheap analytic empty-space skip BEFORE any 3D texture fetch!
+          TSL.If(rRaw.greaterThan(approxR.mul(1.56).add(0.16)).and(dSolid.greaterThan(0.085)), () => {
+            t.addAssign(ds);
+            TSL.Continue();
+          });
+
+          // 2-tap multi-scale 64^3 3D curl advection & dual-scale ridged vertical flame filaments (explicit LOD 0 for WGSL!)
+          const uv1 = TSL.vec3(q.x.mul(0.82), q.y.mul(0.40).sub(uAdvect.mul(0.42)), q.z.mul(0.82));
+          const n1 = TSL.texture3D(volumeTex, uv1).level(0).toVar();
+          const curl1 = n1.ba.mul(2.0).sub(1.0);
+
+          const turbMask = ssUp(0.18, 0.92, u).toVar();
+          const macroGain = TSL.mix(0.008, 0.185, turbMask).mul(uTurbBoost);
+          const qw = q.add(TSL.vec3(curl1.x, n1.r.sub(0.5).mul(0.44), curl1.y).mul(macroGain)).toVar();
+
+          const uv2 = TSL.vec3(
+            qw.x.mul(1.95).add(0.31),
+            qw.y.mul(0.94).sub(uAdvect.mul(0.78)),
+            qw.z.mul(1.95).add(0.17),
+          );
+          const n2 = TSL.texture3D(volumeTex, uv2).level(0).toVar();
+          const curl2 = n2.ba.mul(2.0).sub(1.0);
+
+          const fineCurlMask = ssUp(0.36, 0.96, u);
+          const fineGain = TSL.mix(0.0, 0.088, fineCurlMask).mul(TSL.float(0.75).add(uTurbBoost.mul(0.55)));
+          const qwFine = qw.add(TSL.vec3(curl2.x, n2.r.sub(0.5).mul(0.30), curl2.y).mul(fineGain)).toVar();
+
+          // Traveling Kelvin-Helmholtz buoyancy puffing & necking instability
+          const puffWave = TSL.sin(travelPhase.add(n1.r.sub(0.5).mul(1.35)))
+            .add(TSL.float(0.26).mul(TSL.sin(travelPhase.mul(2.0).add(0.75)))).toVar();
+          const khPinch = TSL.float(1.0).sub(TSL.float(0.165).mul(uPuffAmp).mul(puffWave).mul(ssUp(0.24, 0.88, u)));
+          const contactFlare = TSL.float(1.0).add(
+            uContact.mul(ssUp(0.42, 0.76, u)).mul(ssDown(0.76, 1.0, u)).mul(0.18),
+          );
+          const R = TSL.max(0.016, approxR.mul(khPinch).mul(contactFlare)).toVar();
+
+          const rnLam = TSL.length(qw.xz).div(R).toVar();
+          const rn = TSL.length(qwFine.xz).div(R).toVar();
+
+          // Zone 0: Thermal wall quenching boundary right beside cooler solid match head & charred shaft
+          const quench = ssUp(0.008, 0.034, dSolid).toVar();
+
+          // Zone 1: Curved dark hollow non-luminous pyrolysis vapor cone arching smoothly over charred head
+          const coneNoise = n1.r.sub(0.5).mul(0.032).add(uSurge.mul(0.018));
+          const coneRoof = TSL.float(0.200).mul(ssDown(0.0, 0.92, rnLam.mul(rnLam))).add(0.165).add(coneNoise).toVar();
+          const coneBelow = ssDown(coneRoof.sub(0.085), coneRoof.add(0.065), u);
+          const coneRad = ssDown(0.56, 0.88, rnLam);
+          const darkCone = ssUp(0.02, 0.09, u).mul(coneBelow).mul(coneRad).toVar();
+
+          // Zone 2: Continuous upward-tapering outer blue CH*/C2* sleeve wrapping BOTH flanks & underside cleanly
+          const cupBlend = ssDown(0.02, 0.36, p.y);
+          const safeR = TSL.max(R, 0.04);
+          const cupRad = TSL.vec2(TSL.mix(1.0, 1.12, cupBlend), TSL.mix(1.0, 0.94, cupBlend)).mul(safeR);
+          const rCup = TSL.length(qw.xz.div(cupRad)).toVar();
+          const bowlBelow = TSL.min(p.y.sub(0.06).div(0.255), 0.0);
+          const cupRho = TSL.length(TSL.vec2(rCup, bowlBelow));
+
+          // Grazing limb attenuation above base keeps upward blue veil hugging silhouettes without hazing front of dark dome
+          const radXZ = TSL.normalize(qw.xz.add(TSL.vec2(1e-5, 0.0)));
+          const faceOn = TSL.abs(TSL.dot(radXZ, rdXZ));
+          const upperLimb = TSL.mix(1.0, TSL.mix(0.28, 1.0, TSL.float(1.0).sub(faceOn)), ssUp(0.08, 0.34, p.y));
+
+          const rimFactor = ssUp(0.65, 1.08, rCup).toVar();
+          const baseWidth = TSL.mix(0.065, 0.135, ssUp(0.05, 0.45, p.y));
+          const wSkirt = TSL.max(baseWidth, ds.mul(0.42).div(safeR));
+          const dr = cupRho.sub(0.95).div(wSkirt);
+          const blueTopY = TSL.float(0.44).add(rimFactor.mul(0.20));
+          const blueSkirtHeight = ssUp(-0.22, -0.13, p.y)
+            .mul(ssDown(0.06, blueTopY, p.y))
+            .mul(TSL.mix(ssDown(0.08, 0.22, p.y), 1.0, rimFactor))
+            .mul(upperLimb);
+          const woodExitFade = ssUp(-0.46, -0.16, ps.y).toVar();
+          const blueSkirt = TSL.exp(dr.mul(dr).negate())
+            .mul(baseWidth.div(wSkirt))
+            .mul(blueSkirtHeight)
+            .mul(woodExitFade)
+            .mul(TSL.mix(0.10, 1.0, solidRimMask)).toVar();
+
+          // Subtle secondary underside wrap hugging only the smooth convex head contour (never square wood faces!)
+          const wHead = TSL.max(0.018, ds.mul(0.42));
+          const dHeadOnly = sdMatchHead(ps);
+          const dh = dHeadOnly.sub(0.032).div(wHead);
+          const underCradle = ssUp(-0.20, -0.02, ps.y).mul(ssDown(0.02, 0.14, p.y));
+          const blueHeadCradle = TSL.exp(dh.mul(dh).negate())
+            .mul(TSL.float(0.018).div(wHead))
+            .mul(underCradle)
+            .mul(woodExitFade)
+            .mul(solidRimMask).toVar();
+
+          // Zone 3 & Zone 4: Curved feather-soft luminous soot onset (zero horizontal shelf!) + silky wisps at tip
+          const sootFloor = coneRoof;
+          const aboveCone = ssUp(sootFloor.sub(0.065), sootFloor.add(0.165), u).toVar();
+
+          // Gently damp high-frequency ridge spikes in the wispy upper tip (u > 0.76) to eliminate IGN stipple grain
+          const tipCalm = ssUp(0.76, 0.96, u).toVar();
+          const ridgeField = TSL.clamp(
+            TSL.mix(n1.g.mul(0.42).add(n2.g.mul(0.68)), n1.g.mul(0.68).add(n2.g.mul(0.36)), tipCalm),
+            0.0,
+            1.0,
+          );
+          const sharpTongue = safePow(ridgeField, TSL.mix(1.42, 1.12, tipCalm)).toVar();
+
+          const edgeNoise = n2.r.sub(0.5).mul(TSL.mix(0.24, 0.14, tipCalm))
+            .add(n1.r.sub(0.5).mul(0.12))
+            .mul(turbMask);
+          const sootEdge = ssDown(0.54, 1.03, rn.add(edgeNoise)).toVar();
+
+          const rawErode = n2.r.sub(0.5).mul(TSL.mix(0.20, 0.11, tipCalm))
+            .add(sharpTongue.sub(0.45).mul(TSL.mix(0.26, 0.15, tipCalm)))
+            .add(puffWave.mul(uPuffAmp).mul(0.055));
+          const tipErode = TSL.clamp(rawErode, -0.18, 0.22);
+          const tipMask = ssDown(0.56, 0.99, u.add(tipErode));
+          const tongueMod = TSL.mix(
+            1.0,
+            TSL.float(0.54).add(sharpTongue.mul(0.92)),
+            ssUp(0.30, 0.86, u).mul(TSL.float(1.0).sub(tipCalm.mul(0.35))),
+          );
+
+          const lowerFrontThin = TSL.mix(0.36, 1.0, ssUp(0.20, 0.42, u));
+          const shellGain = TSL.mix(lowerFrontThin, 1.0, ssUp(0.46, 0.84, rn));
+          const sigmaMain = TSL.float(6.0)
+            .mul(aboveCone)
+            .mul(sootEdge)
+            .mul(tipMask)
+            .mul(tongueMod)
+            .mul(shellGain)
+            .mul(quench)
+            .mul(TSL.float(1.0).sub(darkCone.mul(0.88)))
+            .mul(uIntensity);
+
+          // Subtle detached fiery wisps lifting off Kelvin-Helmholtz wave crests during surges & drafts
+          const khCrest = ssUp(0.05, 0.82, puffWave);
+          const surgeDrive = ssUp(0.55, 1.40, uTurbBoost.add(TSL.max(0.0, uSurge).mul(0.95)));
+          const wispHeight = ssUp(0.64, 0.82, u).mul(ssDown(0.85, 0.99, u));
+          const wispCore = ssUp(0.48, 0.84, sharpTongue).mul(ssDown(0.28, 1.18, rn));
+          const sigmaWisp = TSL.float(2.1)
+            .mul(wispHeight)
+            .mul(wispCore)
+            .mul(TSL.float(0.25).add(khCrest.mul(0.75)))
+            .mul(surgeDrive)
+            .mul(quench)
+            .mul(uIntensity).toVar();
+
+          const sigmaSoot = sigmaMain.add(sigmaWisp).toVar();
+
+          // Smoothly attenuate outer blue veil as soot builds & tint overlap toward pale translucent amber-gold
+          const sootPresence = ssUp(0.04, 0.45, aboveCone.mul(sootEdge));
+          const blueVeilFade = TSL.float(1.0).sub(sootPresence.mul(0.80))
+            .mul(TSL.float(1.0).sub(ssUp(0.24, 0.58, p.y).mul(0.52)));
+          const bSkirtScaled = blueSkirt.mul(4.5);
+          const bHeadScaled = blueHeadCradle.mul(2.1);
+          const blueShell = TSL.max(bSkirtScaled, bHeadScaled).add(TSL.min(bSkirtScaled, bHeadScaled).mul(0.16));
+          const blueDens = blueShell.mul(blueVeilFade).mul(quench).mul(uIntensity).toVar();
+          const cyanShift = ssUp(0.02, 0.22, p.y).mul(ssUp(0.75, 1.0, rCup));
+          const warmBridge = ssUp(0.10, 0.40, p.y);
+          const blueBaseCol = TSL.mix(TSL.vec3(0.002, 0.088, 1.38), TSL.vec3(0.015, 0.44, 1.28), cyanShift);
+          const blueCol = TSL.mix(blueBaseCol, TSL.vec3(0.85, 0.62, 0.22), warmBridge.mul(0.72));
+
+          // Physically plausible continuous Planckian blackbody temperature field
+          const coreHeatVert = ssUp(sootFloor.sub(0.05), sootFloor.add(0.24), u).mul(ssDown(0.56, 0.90, u)).toVar();
+          const coreHeatRad = ssDown(0.04, 0.92, rn);
+          const wispFrac = sigmaWisp.div(TSL.max(sigmaSoot, 0.01));
+          const temp = TSL.clamp(
+            coreHeatVert.mul(0.54)
+              .add(coreHeatRad.mul(coreHeatVert).mul(0.48))
+              .add(sharpTongue.sub(0.5).mul(0.13).mul(ssUp(0.30, 0.84, u)).mul(TSL.float(1.0).sub(tipCalm.mul(0.45))))
+              .add(n2.r.sub(0.5).mul(TSL.mix(0.12, 0.06, tipCalm)))
+              .add(uSurge.mul(0.10))
+              .sub(wispFrac.mul(0.28)),
+            0.0,
+            1.0,
+          ).toVar();
+
+          // Overlapping Hill-ACES-calibrated Planckian soot radiance (continuous golden-amber gradient, zero banding)
+          const b0 = TSL.mix(c1050, c1450, ssUp(0.0, 0.42, temp));
+          const b1 = TSL.mix(b0, c1720, ssUp(0.28, 0.76, temp));
+          const B_soot = TSL.mix(b1, c1950, ssUp(0.58, 1.0, temp));
+
+          // Beer-Lambert optical thickness & cooler outer soot self-absorption
+          const sootExtFactor = TSL.mix(1.30, 1.0, temp);
+          const sigmaSootExt = sigmaSoot.mul(sootExtFactor);
+          const sigmaDark = TSL.float(1.85).mul(darkCone).mul(quench).mul(uIntensity);
+          const sigmaBlueExt = blueDens.mul(0.14);
+
+          const sigmaT = sigmaSootExt.add(sigmaDark).add(sigmaBlueExt).toVar();
+          const stepT = TSL.exp(sigmaT.mul(ds).negate()).toVar();
+          const integ = TSL.select(
+            sigmaT.greaterThan(1e-4),
+            TSL.float(1.0).sub(stepT).div(TSL.max(sigmaT, 1e-4)),
+            ds,
+          );
+
+          const jEmit = sigmaSoot.mul(B_soot)
+            .add(sigmaDark.mul(TSL.vec3(0.012, 0.005, 0.004)))
+            .add(blueDens.mul(blueCol));
+
+          L_lin.addAssign(T.mul(jEmit).mul(integ));
+          T.mulAssign(stepT);
+          TSL.If(T.lessThan(0.012), () => {
+            TSL.Break();
+          });
+        });
+      });
+
+      t.addAssign(ds);
+    });
+
+    // O(1) occluder-aware delicate warm heat-glow scatter halo + rim-only lower sapphire kiss
+    const spineA = TSL.vec3(uHeadApexXZ.x.mul(0.35), 0.34, uHeadApexXZ.y.mul(0.35));
+    const spineB = TSL.vec3(
+      uBend.x.mul(0.48).add(uDraft.x.mul(0.25)),
+      H.mul(0.62),
+      uBend.y.mul(0.48).add(uDraft.y.mul(0.25)),
+    );
+    const seg = raySegmentDist2(ro, rd, spineA, spineB);
+    const dAxis2 = seg.x;
+    const haloVis = ssUp(seg.y.sub(0.16), seg.y.add(0.06), tMax).mul(TSL.mix(0.10, 1.0, solidRimMask));
+    const edgeFade = ssDown(0.05, 0.36, dAxis2);
+    const halo = TSL.exp(dAxis2.mul(-18.0)).mul(0.16)
+      .add(TSL.exp(dAxis2.mul(-6.8)).mul(0.055))
+      .mul(edgeFade)
+      .mul(haloVis);
+    L_lin.addAssign(T.mul(TSL.vec3(0.92, 0.30, 0.03)).mul(halo).mul(uIntensity).mul(uHaloPulse));
+
+    const basePt = TSL.vec3(uHeadApexXZ.x.mul(0.25), -0.02, uHeadApexXZ.y.mul(0.25));
+    const baseSeg = raySegmentDist2(ro, rd, basePt, basePt.add(TSL.vec3(0.0, 0.12, 0.0)));
+    const baseVis = ssUp(baseSeg.y.sub(0.10), baseSeg.y.add(0.04), tMax).mul(solidRimMask);
+    const baseHalo = TSL.exp(baseSeg.x.mul(-38.0)).mul(ssDown(0.02, 0.14, baseSeg.x)).mul(baseVis).mul(0.045);
+    L_lin.addAssign(T.mul(TSL.vec3(0.01, 0.14, 0.85)).mul(baseHalo).mul(uIntensity).mul(uHaloPulse));
+
+    const outAlpha = TSL.clamp(TSL.float(1.0).sub(T), 0.0, 1.0).toVar();
+    TSL.If(outAlpha.lessThan(0.002).and(TSL.dot(L_lin, L_lin).lessThan(1e-5)), () => {
+      TSL.Discard();
+    });
+
+    // When rendering into RGBA8 offscreen RT (uOffscreenEncode > 0.5), apply inline Hill ACESFilmic + IEC sRGB;
+    // when rendering into WebGPURenderer's linear HDR HalfFloat RT (uOffscreenEncode == 0), output pure linear HDR
+    // so WebGPURenderer applies ACESFilmic + sRGB ONCE across scene + composited flame!
+    const outCol = TSL.select(uOffscreenEncode.greaterThan(0.5), encodeAcesSrgb(L_lin, uExposure), L_lin);
+    return TSL.vec4(outCol, outAlpha);
+  })();
+
+  material.uniforms = uniforms;
+  return material;
 }
 
 /**
- * Pooled Micro Wood/Sulfur Crackle Sparks (zero per-frame allocations).
+ * Pooled Procedural Velocity-Aligned Blackbody Micro-Streak Crackle Sparks (Portable WebGPU/WebGL2 TSL).
+ * Camera-facing quads stretched along true 3D projected velocity in world space via `positionNode`
+ * (dual-NDC-depth safe!) with Planckian blackbody cooling & thermal scintillation.
  */
 function createCrackleSparkMaterial() {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uViewportH: { value: 800 },
-    },
-    vertexShader: /* glsl */ `
-      attribute float aLife;
-      attribute float aSize;
-      uniform float uViewportH;
-      varying float vLife;
-      void main() {
-        vLife = aLife;
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        float dist = max(-mv.z, 0.2);
-        gl_PointSize = clamp(aSize * (uViewportH * 0.5) * projectionMatrix[1][1] / dist, 1.5, 22.0);
-        gl_Position = projectionMatrix * mv;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      precision highp float;
-      varying float vLife;
-      void main() {
-        if (vLife <= 0.002) discard;
-        vec2 p = gl_PointCoord - 0.5;
-        float r2 = dot(p, p);
-        if (r2 > 0.25) discard;
-        float core = exp(-r2 * 36.0);
-        vec3 col = mix(vec3(1.0, 0.30, 0.02), vec3(1.0, 0.92, 0.58), clamp(vLife * 1.2, 0.0, 1.0));
-        gl_FragColor = vec4(col * core * 1.4, core * vLife);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
+  const uViewportH = TSL.uniform(800);
+  const uTime = TSL.uniform(0);
+
+  const aVel = TSL.attribute('aVel', 'vec3');
+  const aLife = TSL.attribute('aLife', 'float');
+  const aSize = TSL.attribute('aSize', 'float');
+  const aSeed = TSL.attribute('aSeed', 'float');
+  const aCorner = TSL.attribute('aCorner', 'vec2');
+
+  const vQuad = TSL.varyingProperty('vec2', 'vSparkQuad');
+  const vLife = TSL.varyingProperty('float', 'vSparkLife');
+  const vSeed = TSL.varyingProperty('float', 'vSparkSeed');
+  const vStretch = TSL.varyingProperty('float', 'vSparkStretch');
+
+  const safePow = (base, exp) => TSL.pow(TSL.max(base, 1e-5), exp);
+
+  const sparkBlackbody = TSL.Fn(([t]) => {
+    const c900 = TSL.vec3(0.95, 0.075, 0.004);
+    const c1450 = TSL.vec3(2.25, 0.48, 0.025);
+    const c2150 = TSL.vec3(3.55, 1.72, 0.24);
+    const c3100 = TSL.vec3(4.80, 3.85, 2.15);
+    const c0 = TSL.mix(c900, c1450, TSL.smoothstep(0.0, 0.34, t));
+    const c1 = TSL.mix(c0, c2150, TSL.smoothstep(0.30, 0.68, t));
+    return TSL.mix(c1, c3100, TSL.smoothstep(0.64, 1.0, t));
+  });
+
+  const material = new THREE.MeshBasicNodeMaterial({
     transparent: true,
     depthTest: true,
     depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
     blending: THREE.AdditiveBlending,
   });
+
+  // Compute world-space velocity-aligned ribbon quad vertices in positionNode (sparkPoints sits on scene root)
+  material.positionNode = TSL.Fn(() => {
+    vQuad.assign(aCorner);
+    vLife.assign(aLife);
+    vSeed.assign(aSeed);
+    vStretch.assign(0.0);
+
+    const outPos = TSL.positionGeometry.toVar();
+    TSL.If(aLife.greaterThan(0.002), () => {
+      const worldPos = TSL.positionGeometry;
+      const toCamVec = TSL.cameraPosition.sub(worldPos);
+      const camDist = TSL.max(TSL.length(toCamVec), 0.15);
+      const toCam = toCamVec.div(camDist);
+
+      // Portable camera basis extracted via cameraWorldMatrix (zero matrix element indexing ambiguity in WGSL!)
+      const camRight = TSL.normalize(TSL.cameraWorldMatrix.mul(TSL.vec4(1.0, 0.0, 0.0, 0.0)).xyz.add(TSL.vec3(1e-5, 0.0, 0.0)));
+      const camUp = TSL.normalize(TSL.cameraWorldMatrix.mul(TSL.vec4(0.0, 1.0, 0.0, 0.0)).xyz.add(TSL.vec3(0.0, 1e-5, 0.0)));
+
+      const vPerp = aVel.sub(toCam.mul(TSL.dot(aVel, toCam)));
+      const vPerpSpeed = TSL.length(vPerp);
+      const streakDir = TSL.select(vPerpSpeed.greaterThan(1e-4), vPerp.div(TSL.max(vPerpSpeed, 1e-4)), camUp);
+      const sideRaw = TSL.cross(toCam, streakDir);
+      const sideLen = TSL.length(sideRaw);
+      const sideDir = TSL.select(sideLen.greaterThan(1e-4), sideRaw.div(TSL.max(sideLen, 1e-4)), camRight);
+
+      const projY = TSL.cameraProjectionMatrix.mul(TSL.vec4(0.0, 1.0, 0.0, 0.0)).y;
+      const projScale = TSL.max(TSL.abs(projY), 0.5);
+      const pxWorld = camDist.mul(2.0).div(TSL.max(uViewportH.mul(projScale), 1.0));
+      const lifeThin = TSL.mix(0.45, 1.0, TSL.sqrt(TSL.clamp(aLife, 0.0, 1.0)));
+      const halfW = TSL.max(aSize.mul(0.28).mul(lifeThin), pxWorld.mul(1.45));
+
+      const shutterSec = TSL.mix(0.026, 0.052, TSL.fract(aSeed.mul(7.31)));
+      const halfLen = TSL.max(halfW.mul(1.25), TSL.min(vPerpSpeed.mul(shutterSec).mul(0.5), 0.26));
+      vStretch.assign(TSL.clamp(halfLen.div(TSL.max(halfW, 1e-5)).sub(1.0), 0.0, 10.0));
+
+      const centerPos = worldPos.sub(streakDir.mul(halfLen.mul(0.52)));
+      outPos.assign(centerPos.add(streakDir.mul(aCorner.x.mul(halfLen))).add(sideDir.mul(aCorner.y.mul(halfW))));
+    });
+    return outPos;
+  })();
+
+  // Single-evaluation vec4 colorNode + opacityNode=1.0 emits exact (col * energy, alpha) for AdditiveBlending
+  material.colorNode = TSL.Fn(() => {
+    TSL.If(vLife.lessThanEqual(0.002), () => {
+      TSL.Discard();
+    });
+
+    const u = vQuad.x;
+    const v = vQuad.y;
+    const headPos = TSL.mix(0.0, 0.50, TSL.clamp(vStretch.mul(0.35), 0.0, 1.0));
+    const isHeadSide = u.greaterThanEqual(headPos);
+    const alongNorm = TSL.select(
+      isHeadSide,
+      u.sub(headPos).div(TSL.max(TSL.float(1.0).sub(headPos), 0.05)),
+      headPos.sub(u).div(TSL.max(headPos.add(1.0), 0.05)),
+    ).toVar();
+
+    const widthProfile = TSL.select(
+      isHeadSide,
+      TSL.sqrt(TSL.max(1e-4, TSL.float(1.0).sub(alongNorm.mul(alongNorm)))),
+      TSL.mix(1.0, 0.16, safePow(alongNorm, 0.78)),
+    );
+
+    const radial = TSL.abs(v).div(TSL.max(widthProfile, 0.04)).toVar();
+    TSL.If(alongNorm.greaterThan(1.0).or(radial.greaterThan(1.35)), () => {
+      TSL.Discard();
+    });
+
+    const axialFade = TSL.select(
+      isHeadSide,
+      TSL.exp(alongNorm.mul(alongNorm).mul(-4.2)),
+      safePow(TSL.float(1.0).sub(alongNorm), 1.45),
+    );
+    const r2 = radial.mul(radial);
+    const core = TSL.exp(r2.mul(-7.8)).mul(axialFade);
+    const halo = TSL.exp(r2.mul(-2.1)).mul(axialFade).mul(0.34);
+
+    const freq = TSL.float(26.0).add(TSL.fract(vSeed.mul(13.7)).mul(28.0));
+    const twinkle = TSL.float(0.76).add(
+      TSL.float(0.24)
+        .mul(TSL.sin(uTime.mul(freq).add(vSeed.mul(57.0))))
+        .mul(TSL.sin(uTime.mul(freq).mul(1.618).add(vSeed.mul(23.0)))),
+    );
+
+    const tailCool = TSL.select(isHeadSide, TSL.float(1.0), TSL.mix(1.0, 0.32, alongNorm));
+    const temp = TSL.clamp(vLife.mul(0.88).add(TSL.fract(vSeed.mul(3.17)).mul(0.16)).mul(tailCool), 0.0, 1.0);
+    const col = sparkBlackbody(temp);
+
+    const energy = core.mul(1.45).add(halo).mul(TSL.smoothstep(0.0, 0.18, vLife)).mul(twinkle).toVar();
+    TSL.If(energy.lessThan(0.002), () => {
+      TSL.Discard();
+    });
+
+    return TSL.vec4(col.mul(energy), TSL.clamp(energy, 0.0, 1.0));
+  })();
+  material.opacityNode = TSL.float(1.0);
+
+  material.uniforms = {
+    uViewportH,
+    uTime,
+  };
+  return material;
 }
 
 /**
@@ -904,10 +1321,14 @@ export class MatchLighterSystem {
 
     // Shared procedural textures (baked once at startup)
     this.flameAtlas = createFlameVolumeTexture(64);
-    this.woodTexture = createWoodSplintTexture();
+    const woodTex = createWoodSplintTextures();
+    this.woodTexture = woodTex.albedoMap;
+    this.woodEmissiveTexture = woodTex.emissiveMap;
+    this.woodBumpTexture = woodTex.bumpMap;
     const headTex = createMatchHeadTextures();
     this.headTexture = headTex.albedoMap;
     this.headEmissiveTexture = headTex.emissiveMap;
+    this.headBumpTexture = headTex.bumpMap;
 
     // Root group (positioned in world space)
     this.group = new THREE.Group();
@@ -919,43 +1340,75 @@ export class MatchLighterSystem {
     this.stickGroup.name = 'WoodenMatchstick';
     this.group.add(this.stickGroup);
 
-    const stickLen = 4.6;
-    const stickGeo = new THREE.BoxGeometry(0.155, stickLen, 0.155, 2, 12, 2);
-    stickGeo.translate(0, -stickLen * 0.5 - 0.04, 0);
-    const stickMat = new THREE.MeshStandardMaterial({
+    const stickLen = 3.3;
+    const stickGeo = new THREE.BoxGeometry(0.155, stickLen, 0.155, 2, 16, 2);
+    // Recess top face cleanly inside the bulbous match head and taper upper charred collar
+    // so no square wood corner ever pokes through the bottom edge of the match head!
+    stickGeo.translate(0, -stickLen * 0.5 - 0.08, 0);
+    const stickPosAttr = stickGeo.attributes.position;
+    const stickUvAttr = stickGeo.attributes.uv;
+    if (stickPosAttr) {
+      for (let i = 0; i < stickPosAttr.count; i++) {
+        const sx = stickPosAttr.getX(i);
+        const sy = stickPosAttr.getY(i);
+        const sz = stickPosAttr.getZ(i);
+        const pinch = 1.0 - 0.24 * smoothstep(-0.34, -0.08, sy);
+        if (pinch < 0.999) {
+          stickPosAttr.setXYZ(i, sx * pinch, sy, sz * pinch);
+        }
+        // Remap BoxGeometry cap UVs from height so +Y top cap is pure charred collar (v=1)
+        // and -Y bottom tail cap is clean pale wood (v=0) instead of spanning 0..1 across caps!
+        if (stickUvAttr) {
+          const vHeight = clamp01((sy - (-stickLen - 0.08)) / stickLen);
+          if (stickUvAttr.setY) stickUvAttr.setY(i, vHeight);
+          else if (stickUvAttr.array) stickUvAttr.array[i * 2 + 1] = vHeight;
+        }
+      }
+      stickGeo.computeVertexNormals();
+    }
+    this.stickMat = new THREE.MeshStandardMaterial({
       map: this.woodTexture,
-      roughness: 0.90,
+      emissiveMap: this.woodEmissiveTexture,
+      bumpMap: this.woodBumpTexture,
+      bumpScale: 0.014,
+      emissive: new THREE.Color(0xff5e12),
+      emissiveIntensity: 0.52,
+      roughness: 0.91,
       metalness: 0.0,
     });
-    this.stickMesh = new THREE.Mesh(stickGeo, stickMat);
+    this.stickMesh = new THREE.Mesh(stickGeo, this.stickMat);
     this.stickMesh.name = 'MatchWoodShaft';
+    this.stickMesh.castShadow = true;
     this.stickMesh.renderOrder = 0;
     this.stickGroup.add(this.stickMesh);
 
-    // Blistered charred sulfur-carbon match head with restrained warm ember fissures
+    // Blistered charred sulfur-carbon match head with porous slag bump & glowing micro-ember fissures
     const headGeo = buildMatchHeadGeometry();
     this.headMat = new THREE.MeshStandardMaterial({
       map: this.headTexture,
       emissiveMap: this.headEmissiveTexture,
+      bumpMap: this.headBumpTexture,
+      bumpScale: 0.022,
       color: new THREE.Color(0xffffff),
-      emissive: new THREE.Color(0xff7a18),
-      emissiveIntensity: 0.40,
+      emissive: new THREE.Color(0xff7216),
+      emissiveIntensity: 0.65,
       roughness: 0.96,
       metalness: 0.0,
     });
     this.headMesh = new THREE.Mesh(headGeo, this.headMat);
     this.headMesh.name = 'MatchSulfurHead';
     this.headMesh.position.set(0, 0.02, 0);
+    this.headMesh.castShadow = true;
     this.headMesh.renderOrder = 0;
     this.stickGroup.add(this.headMesh);
 
-    // Angle wooden stick naturally while volumetric flame rises vertically & wraps right around head + charred neck
-    this.stickGroup.rotation.z = 0.68;
-    this.stickGroup.rotation.x = 0.10;
+    // Angle wooden stick ergonomically above tabletop & ashtray rim while volumetric flame rises vertically
+    this.stickGroup.rotation.z = 1.32;
+    this.stickGroup.rotation.x = 0.12;
 
     // Invisible forgiving grab hitboxes covering BOTH the wooden stick AND the upright flame itself!
-    this.grabGeo = new THREE.CylinderGeometry(0.52, 0.42, 5.2, 12);
-    this.grabGeo.translate(0, -2.1, 0);
+    this.grabGeo = new THREE.CylinderGeometry(0.52, 0.42, 3.8, 12);
+    this.grabGeo.translate(0, -1.55, 0);
     this.grabMat = new THREE.MeshBasicMaterial({ visible: false });
     this.grabHitbox = new THREE.Mesh(this.grabGeo, this.grabMat);
     this.grabHitbox.name = 'MatchStickGrabHitbox';
@@ -983,11 +1436,16 @@ export class MatchLighterSystem {
     this.coreMesh.frustumCulled = false;
     this.flameRoot.add(this.coreMesh);
 
-    // Half-resolution offscreen render-target cache for volumetric flame (~2.4x fill-rate reduction, crisp macro!)
+    // Half-resolution offscreen render-target cache for volumetric flame (~2.4x fill-rate reduction at overview,
+    // dynamically upscaling up to 1.0 at deep macro zoom camDist < 4.5 for razor-sharp close-ups!)
+    this.qualityTier = options.qualityTier === 'software' ? 'software' : 'high';
     this.halfResScale = options.halfResScale ?? 0.65;
+    this._activeResScale = this.halfResScale;
+    this._lastCamDist = 14.0;
     this.flameRT = null;
     this.flameRTWidth = 0;
     this.flameRTHeight = 0;
+    this._flameRTIsLinearHDR = false;
     this.volumeScene = THREE.Scene ? new THREE.Scene() : null;
     if (this.volumeScene) this.volumeScene.matrixWorldAutoUpdate = false;
     this.compositeScene = THREE.Scene ? new THREE.Scene() : null;
@@ -1001,7 +1459,7 @@ export class MatchLighterSystem {
     this._prevClearCol = THREE.Color ? new THREE.Color() : null;
     this._rtSizeScratch = new THREE.Vector2();
 
-    // 3. Pooled micro wood/sulfur crackle sparks (world space)
+    // 3. Pooled procedural velocity-aligned blackbody micro-streak crackle sparks (world space, zero allocs)
     const maxS = this.opts.maxFlintSparks;
     this.sparkPos = new Float32Array(maxS * 3);
     this.sparkVel = new Float32Array(maxS * 3);
@@ -1009,21 +1467,55 @@ export class MatchLighterSystem {
     this.sparkMax = new Float32Array(maxS);
     this.sparkLife = new Float32Array(maxS);
     this.sparkSize = new Float32Array(maxS);
+    this.sparkSeed = new Float32Array(maxS);
     this.sparkActive = new Uint8Array(maxS);
 
+    const vertCount = maxS * 4;
+    this.sparkVertPos = new Float32Array(vertCount * 3);
+    this.sparkVertVel = new Float32Array(vertCount * 3);
+    this.sparkVertLife = new Float32Array(vertCount);
+    this.sparkVertSize = new Float32Array(vertCount);
+    this.sparkVertSeed = new Float32Array(vertCount);
+    const sparkCorners = new Float32Array(vertCount * 2);
+    const sparkIndices = new Uint16Array(maxS * 6);
+    for (let i = 0; i < maxS; i++) {
+      const cOff = i * 8;
+      sparkCorners[cOff] = -1;     sparkCorners[cOff + 1] = -1;
+      sparkCorners[cOff + 2] = 1;  sparkCorners[cOff + 3] = -1;
+      sparkCorners[cOff + 4] = 1;  sparkCorners[cOff + 5] = 1;
+      sparkCorners[cOff + 6] = -1; sparkCorners[cOff + 7] = 1;
+
+      const vBase = i * 4;
+      const iOff = i * 6;
+      sparkIndices[iOff] = vBase;
+      sparkIndices[iOff + 1] = vBase + 1;
+      sparkIndices[iOff + 2] = vBase + 2;
+      sparkIndices[iOff + 3] = vBase;
+      sparkIndices[iOff + 4] = vBase + 2;
+      sparkIndices[iOff + 5] = vBase + 3;
+    }
+
     this.sparkGeo = new THREE.BufferGeometry();
-    const posAttr = new THREE.BufferAttribute(this.sparkPos, 3);
+    const posAttr = new THREE.BufferAttribute(this.sparkVertPos, 3);
     posAttr.setUsage(THREE.DynamicDrawUsage);
-    const lifeAttr = new THREE.BufferAttribute(this.sparkLife, 1);
+    const velAttr = new THREE.BufferAttribute(this.sparkVertVel, 3);
+    velAttr.setUsage(THREE.DynamicDrawUsage);
+    const lifeAttr = new THREE.BufferAttribute(this.sparkVertLife, 1);
     lifeAttr.setUsage(THREE.DynamicDrawUsage);
-    const sizeAttr = new THREE.BufferAttribute(this.sparkSize, 1);
+    const sizeAttr = new THREE.BufferAttribute(this.sparkVertSize, 1);
     sizeAttr.setUsage(THREE.DynamicDrawUsage);
+    const seedAttr = new THREE.BufferAttribute(this.sparkVertSeed, 1);
+    seedAttr.setUsage(THREE.DynamicDrawUsage);
     this.sparkGeo.setAttribute('position', posAttr);
+    this.sparkGeo.setAttribute('aVel', velAttr);
     this.sparkGeo.setAttribute('aLife', lifeAttr);
     this.sparkGeo.setAttribute('aSize', sizeAttr);
+    this.sparkGeo.setAttribute('aSeed', seedAttr);
+    this.sparkGeo.setAttribute('aCorner', new THREE.BufferAttribute(sparkCorners, 2));
+    this.sparkGeo.setIndex(new THREE.BufferAttribute(sparkIndices, 1));
 
     this.sparkMat = createCrackleSparkMaterial();
-    this.sparkPoints = new THREE.Points(this.sparkGeo, this.sparkMat);
+    this.sparkPoints = new THREE.Mesh(this.sparkGeo, this.sparkMat);
     this.sparkPoints.name = 'MatchCrackleSparks';
     this.sparkPoints.renderOrder = 3;
     this.sparkPoints.frustumCulled = false;
@@ -1045,7 +1537,9 @@ export class MatchLighterSystem {
     this.scene.add(this.flameLight);
 
     // Scratch math objects (zero per-frame allocations)
-    this._restOffset = new THREE.Vector3(2.15, -2.05, 0.25);
+    this._restOffset = new THREE.Vector3(2.85, -1.05, 0.35);
+    this._restWorldPos = new THREE.Vector3(2.85, -1.05, 0.35);
+    this._litTargetPos = this._restWorldPos.clone();
     this._userOffset = this._restOffset.clone();
     this._stowedPos = new THREE.Vector3();
     this._contactPos = new THREE.Vector3();
@@ -1053,8 +1547,16 @@ export class MatchLighterSystem {
     this._prevPos = new THREE.Vector3();
     this._velMatch = new THREE.Vector3();
     this._flameHotPos = new THREE.Vector3();
+    this._flameBasePos = new THREE.Vector3();
+    this._flameTopPos = new THREE.Vector3();
     this._flameDir = new THREE.Vector3(0, -1, 0);
     this._lastTipPos = new THREE.Vector3();
+    this._lastCigA = new THREE.Vector3();
+    this._lastCigB = new THREE.Vector3();
+    this._lastCigR = 0;
+    this._lastCigCapsule = { a: this._lastCigA, b: this._lastCigB, radius: 0 };
+    this._colScratch = new THREE.Vector3();
+    this._segScratch = { dx: 0, dy: 0, dz: 0, dist: 0, s: 0, t: 0 };
     this._tmpSize = new THREE.Vector2();
     this._tmpVecA = new THREE.Vector3();
     this._tmpVecB = new THREE.Vector3();
@@ -1063,13 +1565,135 @@ export class MatchLighterSystem {
     this._lightOut = { position: new THREE.Vector3(), intensity: 0 };
     this._hasPrevPos = false;
 
-    this._currentPos.copy(this._restOffset);
+    this._currentPos.copy(this._restWorldPos);
+    this._flameBasePos.copy(this._currentPos);
+    this._flameTopPos.set(this._currentPos.x, this._currentPos.y + this.opts.flameHeight, this._currentPos.z);
     this.group.position.copy(this._currentPos);
     this.flameLight.position.set(
       this._currentPos.x,
       this._currentPos.y + this.opts.flameHeight * 0.44,
       this._currentPos.z + 0.12,
     );
+  }
+
+  /**
+   * Resolve physical anti-penetration clearance for candidate match head world position against:
+   * 1) walnut tabletop (y >= -2.52 for both match head and wooden shaft tail),
+   * 2) stoneware ceramic ashtray solid rim/bowl,
+   * 3) full cigarette barrel capsule vs entire tilted matchstick segment [head, tail].
+   * Zero allocations; mutates and returns `candidatePos`.
+   */
+  resolveCollision(candidatePos, cigCapsule = null) {
+    if (!candidatePos) return candidatePos;
+    const activeCig =
+      cigCapsule && cigCapsule.a && cigCapsule.b && cigCapsule.radius > 0
+        ? cigCapsule
+        : this._lastCigR > 0
+          ? this._lastCigCapsule
+          : null;
+
+    // Current wooden shaft offset vector from match head to tail (length 3.35 along stick local -Y)
+    const rotZ = this.stickGroup?.rotation?.z ?? 1.32;
+    const rotX = this.stickGroup?.rotation?.x ?? 0.12;
+    const cz = Math.cos(rotZ);
+    const sz = Math.sin(rotZ);
+    const cx = Math.cos(rotX);
+    const sx = Math.sin(rotX);
+    const stickLen = 3.35;
+    const sdx = stickLen * sz;
+    const sdy = -stickLen * cz * cx;
+    const sdz = -stickLen * cz * sx;
+
+    let x = candidatePos.x;
+    let y = candidatePos.y;
+    let z = candidatePos.z;
+    const minHeadY = -2.52 - Math.min(0, sdy);
+    const trayX = ASHTRAY_BOUNDS.centerX;
+    const trayZ = ASHTRAY_BOUNDS.centerZ;
+    const trayOuter = ASHTRAY_BOUNDS.outerRadius + 0.13;
+    const trayTopY = ASHTRAY_BOUNDS.rimY + 0.14;
+
+    for (let pass = 0; pass < 2; pass++) {
+      // 1. Keep both match head and stick tail cleanly above walnut tabletop (y >= -2.52)
+      if (y < minHeadY) y = minHeadY;
+
+      // 2. Keep match head outside/above stoneware ashtray solid wall & bowl
+      const hdx = x - trayX;
+      const hdz = z - trayZ;
+      const hr = Math.hypot(hdx, hdz);
+      if (hr < trayOuter && y < trayTopY) {
+        const liftDelta = trayTopY - y;
+        const outDelta = trayOuter - hr;
+        if (liftDelta <= outDelta * 0.85 || hr < 2.8) {
+          y = trayTopY;
+        } else {
+          const inv = 1 / Math.max(hr, 1e-4);
+          x = trayX + hdx * inv * trayOuter;
+          z = trayZ + hdz * inv * trayOuter;
+        }
+      }
+
+      // 3. Exact segment-vs-segment separation between entire tilted matchstick [head, tail] & cigarette barrel
+      if (activeCig) {
+        const minClear = activeCig.radius + 0.19;
+        const seg = closestSegSeg(
+          x, y, z,
+          x + sdx, y + sdy, z + sdz,
+          activeCig.a.x, activeCig.a.y, activeCig.a.z,
+          activeCig.b.x, activeCig.b.y, activeCig.b.z,
+          this._segScratch,
+        );
+        if (seg.dist < minClear) {
+          let nx;
+          let ny;
+          let nz;
+          if (seg.dist > 0.06) {
+            nx = seg.dx / seg.dist;
+            ny = seg.dy / seg.dist;
+            nz = seg.dz / seg.dist;
+          } else {
+            // Near-centerline intersection: slide smoothly downward & forward (+Z) rather than snapping unpredictably
+            const biasY = y > activeCig.a.y + 0.12 ? 0.35 : -0.78;
+            const biasZ = z < activeCig.a.z - 0.10 ? -0.62 : 0.62;
+            const invB = 1 / Math.hypot(biasY, biasZ);
+            nx = 0;
+            ny = biasY * invB;
+            nz = biasZ * invB;
+          }
+          const push = minClear - seg.dist + 0.004;
+          x += nx * push;
+          y += ny * push;
+          z += nz * push;
+        }
+      }
+    }
+
+    if (y < minHeadY) y = minHeadY;
+    candidatePos.set(x, y, z);
+    return candidatePos;
+  }
+
+  /**
+   * Copy world-space flame base (match head) and live flame apex (with bend & height) for external thermal VFX (e.g. CigaretteScorchSystem).
+   */
+  getFlameSegmentWorld(outBase = null, outTop = null) {
+    if (outBase) outBase.copy(this._flameBasePos);
+    if (outTop) outTop.copy(this._flameTopPos);
+    return { base: this._flameBasePos, top: this._flameTopPos };
+  }
+
+  /**
+   * Adjust quality tier ('software' caps raymarch steps at 18 and RT scale at 0.65 for smooth SwiftShader/CPU fallback;
+   * 'high' enables full adaptive 18..36 steps and 0.65..1.0 macro resolution scaling).
+   */
+  setQualityTier(tier) {
+    this.qualityTier = tier === 'software' ? 'software' : 'high';
+    if (this.qualityTier === 'software') {
+      this._activeResScale = Math.min(this._activeResScale, 0.65);
+      if (this.coreMat?.uniforms?.uSteps) {
+        this.coreMat.uniforms.uSteps.value = Math.min(this.coreMat.uniforms.uSteps.value, 18);
+      }
+    }
   }
 
   /**
@@ -1122,19 +1746,14 @@ export class MatchLighterSystem {
   }
 
   setDragging(active) {
-    if (this.state === IGNITION_STATE.LIT) {
-      this.isDragging = false;
-      return;
-    }
     this.isDragging = Boolean(active);
     if (this.isDragging) {
       this.isHolding = false;
     }
   }
 
-  setWorldPosition(worldPos) {
+  setWorldPosition(worldPos, cigCapsule = null) {
     if (
-      this.state === IGNITION_STATE.LIT ||
       !worldPos ||
       !Number.isFinite(worldPos.x) ||
       !Number.isFinite(worldPos.y) ||
@@ -1142,11 +1761,26 @@ export class MatchLighterSystem {
     ) {
       return;
     }
-    const ox = worldPos.x - this._lastTipPos.x;
-    const oy = worldPos.y - this._lastTipPos.y;
-    const oz = worldPos.z - this._lastTipPos.z;
-    const dist = Math.hypot(ox, oy, oz);
+    this._colScratch.set(worldPos.x, worldPos.y, worldPos.z);
+    if (cigCapsule && cigCapsule.a && cigCapsule.b && cigCapsule.radius > 0) {
+      this._lastCigA.copy(cigCapsule.a);
+      this._lastCigB.copy(cigCapsule.b);
+      this._lastCigR = cigCapsule.radius;
+      this._lastCigCapsule.radius = cigCapsule.radius;
+    }
+    this.resolveCollision(this._colScratch, cigCapsule);
+
     const maxR = this.opts.maxDragRadius;
+    if (this.state === IGNITION_STATE.LIT) {
+      const dist = Math.hypot(this._colScratch.x, this._colScratch.y, this._colScratch.z);
+      const scale = dist > maxR ? maxR / dist : 1;
+      this._litTargetPos.set(this._colScratch.x * scale, this._colScratch.y * scale, this._colScratch.z * scale);
+      return;
+    }
+    const ox = this._colScratch.x - this._lastTipPos.x;
+    const oy = this._colScratch.y - this._lastTipPos.y;
+    const oz = this._colScratch.z - this._lastTipPos.z;
+    const dist = Math.hypot(ox, oy, oz);
     const scale = dist > maxR ? maxR / dist : 1;
     this._userOffset.set(ox * scale, oy * scale, oz * scale);
   }
@@ -1162,7 +1796,8 @@ export class MatchLighterSystem {
     this.flameHeat = 0;
     this.contactFactor = 0;
     this._userOffset.copy(this._restOffset);
-    this._currentPos.copy(this._lastTipPos).add(this._restOffset);
+    this._litTargetPos.copy(this._restWorldPos);
+    this._currentPos.copy(this._restWorldPos);
     this._prevPos.copy(this._currentPos);
     this._hasPrevPos = false;
     this.bendPos.set(0, 0);
@@ -1176,8 +1811,11 @@ export class MatchLighterSystem {
       this._currentPos.z + 0.12,
     );
 
+    this.headMat.emissiveIntensity = 0.65;
+    this.stickMat.emissiveIntensity = 0.52;
     this.sparkActive.fill(0);
     this.sparkLife.fill(0);
+    this.sparkVertLife.fill(0);
     this.sparkGeo.attributes.aLife.needsUpdate = true;
   }
 
@@ -1189,10 +1827,22 @@ export class MatchLighterSystem {
     this.ignitionProgress = 1;
     this.flameHeat = 0;
     this.contactFactor = 0;
-    this.withdraw = 1;
-    this.flameIntensity = 0;
-    this.group.visible = false;
-    this.flameLight.intensity = 0;
+    this.withdraw = 0;
+    this.flameIntensity = 1;
+    this._litTargetPos.copy(this._restWorldPos);
+    this._currentPos.copy(this._restWorldPos);
+    this._prevPos.copy(this._currentPos);
+    this._hasPrevPos = false;
+    this.group.position.copy(this._currentPos);
+    this.group.visible = true;
+    this.headMat.emissiveIntensity = 0.65;
+    this.stickMat.emissiveIntensity = 0.52;
+    this.flameLight.position.set(
+      this._currentPos.x,
+      this._currentPos.y + this.opts.flameHeight * 0.44,
+      this._currentPos.z + 0.12,
+    );
+    this.flameLight.intensity = 10.3;
   }
 
   spawnCrackle(worldOrigin, count = 1) {
@@ -1202,20 +1852,22 @@ export class MatchLighterSystem {
       if (this.sparkActive[i]) continue;
       this.sparkActive[i] = 1;
       const i3 = i * 3;
-      this.sparkPos[i3] = worldOrigin.x + (this.random() - 0.5) * 0.16;
-      this.sparkPos[i3 + 1] = worldOrigin.y + 0.08 + this.random() * 0.35;
-      this.sparkPos[i3 + 2] = worldOrigin.z + (this.random() - 0.5) * 0.16;
+      this.sparkPos[i3] = worldOrigin.x + (this.random() - 0.5) * 0.14;
+      this.sparkPos[i3 + 1] = worldOrigin.y + 0.04 + this.random() * 0.28;
+      this.sparkPos[i3 + 2] = worldOrigin.z + (this.random() - 0.5) * 0.14;
 
       const ang = this.random() * Math.PI * 2;
-      const spd = 0.55 + this.random() * 1.35;
+      const isNeedlePop = this.random() < 0.72;
+      const spd = isNeedlePop ? 1.05 + this.random() * 1.65 : 0.35 + this.random() * 0.70;
       this.sparkVel[i3] = Math.cos(ang) * spd;
-      this.sparkVel[i3 + 1] = 1.15 + this.random() * 1.45;
+      this.sparkVel[i3 + 1] = (isNeedlePop ? 1.35 : 0.85) + this.random() * 1.55;
       this.sparkVel[i3 + 2] = Math.sin(ang) * spd;
 
       this.sparkAge[i] = 0;
-      this.sparkMax[i] = 0.14 + this.random() * 0.24;
+      this.sparkMax[i] = (isNeedlePop ? 0.15 : 0.22) + this.random() * 0.26;
       this.sparkLife[i] = 1;
-      this.sparkSize[i] = 0.055 + this.random() * 0.065;
+      this.sparkSize[i] = (isNeedlePop ? 0.042 : 0.056) + this.random() * 0.046;
+      this.sparkSeed[i] = this.random();
       spawned++;
     }
   }
@@ -1224,32 +1876,84 @@ export class MatchLighterSystem {
     const maxS = this.opts.maxFlintSparks;
     const wx = wind?.x ?? 0;
     const wz = wind?.z ?? 0;
+    const vPos = this.sparkVertPos;
+    const vVel = this.sparkVertVel;
+    const vLife = this.sparkVertLife;
+    const vSize = this.sparkVertSize;
+    const vSeed = this.sparkVertSeed;
     let anyChanged = false;
+
     for (let i = 0; i < maxS; i++) {
       if (!this.sparkActive[i]) continue;
       anyChanged = true;
       this.sparkAge[i] += dt;
+      const v4 = i * 4;
       if (this.sparkAge[i] >= this.sparkMax[i]) {
         this.sparkActive[i] = 0;
         this.sparkLife[i] = 0;
+        vLife[v4] = 0;
+        vLife[v4 + 1] = 0;
+        vLife[v4 + 2] = 0;
+        vLife[v4 + 3] = 0;
         continue;
       }
+
       const p = this.sparkAge[i] / this.sparkMax[i];
-      this.sparkLife[i] = 1 - p * p;
+      const life = 1 - p * p;
+      this.sparkLife[i] = life;
+
       const i3 = i * 3;
-      const drag = Math.exp(-3.2 * dt);
-      this.sparkVel[i3] = this.sparkVel[i3] * drag + wx * 0.45 * dt;
-      this.sparkVel[i3 + 1] = this.sparkVel[i3 + 1] * drag - 2.6 * dt;
-      this.sparkVel[i3 + 2] = this.sparkVel[i3 + 2] * drag + wz * 0.45 * dt;
+      const seed = this.sparkSeed[i];
+      const drag = Math.exp(-2.85 * dt);
+      const swirlPh = this.elapsed * 14.0 + seed * 37.0;
+      const swirlX = Math.cos(swirlPh) * 0.42;
+      const swirlZ = Math.sin(swirlPh * 1.13) * 0.42;
+
+      this.sparkVel[i3] = this.sparkVel[i3] * drag + (wx * 0.55 + swirlX) * dt;
+      this.sparkVel[i3 + 1] = this.sparkVel[i3 + 1] * drag - 3.1 * dt;
+      this.sparkVel[i3 + 2] = this.sparkVel[i3 + 2] * drag + (wz * 0.55 + swirlZ) * dt;
 
       this.sparkPos[i3] += this.sparkVel[i3] * dt;
       this.sparkPos[i3 + 1] += this.sparkVel[i3 + 1] * dt;
       this.sparkPos[i3 + 2] += this.sparkVel[i3 + 2] * dt;
+
+      // Soft bounce above walnut tabletop surface so falling sulfur sparks never clip through table
+      if (this.sparkPos[i3 + 1] < -2.58) {
+        this.sparkPos[i3 + 1] = -2.58;
+        this.sparkVel[i3 + 1] = Math.abs(this.sparkVel[i3 + 1]) * 0.36;
+        this.sparkVel[i3] *= 0.65;
+        this.sparkVel[i3 + 2] *= 0.65;
+      }
+
+      const px = this.sparkPos[i3];
+      const py = this.sparkPos[i3 + 1];
+      const pz = this.sparkPos[i3 + 2];
+      const vx = this.sparkVel[i3];
+      const vy = this.sparkVel[i3 + 1];
+      const vz = this.sparkVel[i3 + 2];
+      const sz = this.sparkSize[i];
+
+      for (let k = 0; k < 4; k++) {
+        const vi = v4 + k;
+        const vi3 = vi * 3;
+        vPos[vi3] = px;
+        vPos[vi3 + 1] = py;
+        vPos[vi3 + 2] = pz;
+        vVel[vi3] = vx;
+        vVel[vi3 + 1] = vy;
+        vVel[vi3 + 2] = vz;
+        vLife[vi] = life;
+        vSize[vi] = sz;
+        vSeed[vi] = seed;
+      }
     }
+
     if (anyChanged) {
       this.sparkGeo.attributes.position.needsUpdate = true;
+      this.sparkGeo.attributes.aVel.needsUpdate = true;
       this.sparkGeo.attributes.aLife.needsUpdate = true;
       this.sparkGeo.attributes.aSize.needsUpdate = true;
+      this.sparkGeo.attributes.aSeed.needsUpdate = true;
     }
   }
 
@@ -1273,44 +1977,71 @@ export class MatchLighterSystem {
     const tipPos = ctx.tipWorldPos ?? this._contactPos.set(0, 0, 0);
     this._lastTipPos.copy(tipPos);
     const wind = ctx.wind;
+    const cigCapsule = ctx.cigCapsule && ctx.cigCapsule.a && ctx.cigCapsule.b && ctx.cigCapsule.radius > 0
+      ? ctx.cigCapsule
+      : null;
+    if (cigCapsule) {
+      this._lastCigA.copy(cigCapsule.a);
+      this._lastCigB.copy(cigCapsule.b);
+      this._lastCigR = cigCapsule.radius;
+      this._lastCigCapsule.radius = cigCapsule.radius;
+    }
 
-    // 1. Target Position Choreography
-    this._contactPos.set(tipPos.x + 0.06, tipPos.y - 1.38, tipPos.z + 0.04);
-    this._stowedPos.set(tipPos.x + 2.45, tipPos.y - 4.25, tipPos.z + 1.10);
+    // 1. Target Position Choreography (clears wider stoneware ashtray rim y=-1.35, walnut tabletop y=-2.65 & cig barrel)
+    this._contactPos.set(tipPos.x + 0.12, tipPos.y - 0.88, tipPos.z + 0.16);
+    this._stowedPos.copy(this._restWorldPos);
+
+    this.withdraw = 0;
+    this.flameIntensity += (1 - this.flameIntensity) * (1 - Math.exp(-12 * dt));
+
+    const tremorScale = this.isDragging ? 0.22 : 1.0;
+    const tremorX = Math.sin(this.elapsed * 2.7) * 0.022 * tremorScale;
+    const tremorY = Math.cos(this.elapsed * 2.1) * 0.020 * tremorScale;
+    const tremorZ = Math.sin(this.elapsed * 1.8 + 1.1) * 0.016 * tremorScale;
+
+    let targetX;
+    let targetY;
+    let targetZ;
+    let followRate;
 
     if (this.state === IGNITION_STATE.LIT) {
-      this.withdraw = Math.min(1, this.withdraw + dt * 1.45);
-      const targetFlame = 1 - smoothstep(0.08, 0.58, this.withdraw);
-      this.flameIntensity += (targetFlame - this.flameIntensity) * (1 - Math.exp(-10 * dt));
-      if (this.withdraw >= 0.99 && this.flameIntensity < 0.008) this.flameIntensity = 0;
-
-      const easedW = smoothstep(0, 1, this.withdraw);
-      this._currentPos.lerpVectors(this._currentPos, this._stowedPos, Math.min(1, dt * (2.6 + 3.5 * easedW)));
+      // Stay visibly burning beside the ashtray at a FIXED world position (independent of burning tipPos.x!),
+      // or wherever the user drags the lit matchstick.
+      targetX = this._litTargetPos.x + tremorX;
+      targetY = this._litTargetPos.y + tremorY;
+      targetZ = this._litTargetPos.z + tremorZ;
+      followRate = this.isDragging ? 26.0 : 5.5;
     } else {
-      this.withdraw = 0;
-      this.flameIntensity += (1 - this.flameIntensity) * (1 - Math.exp(-12 * dt));
-
       if (this.isHolding && !this.isDragging) {
         const glide = 1 - Math.exp(-7.5 * dt);
-        this._userOffset.x += (0.06 - this._userOffset.x) * glide;
-        this._userOffset.y += (-1.38 - this._userOffset.y) * glide;
-        this._userOffset.z += (0.04 - this._userOffset.z) * glide;
+        this._userOffset.x += (0.12 - this._userOffset.x) * glide;
+        this._userOffset.y += (-0.88 - this._userOffset.y) * glide;
+        this._userOffset.z += (0.16 - this._userOffset.z) * glide;
       }
+      targetX = tipPos.x + this._userOffset.x + tremorX;
+      targetY = tipPos.y + this._userOffset.y + tremorY;
+      targetZ = tipPos.z + this._userOffset.z + tremorZ;
+      followRate = this.isDragging ? 26.0 : 12.0;
+    }
 
-      const tremorScale = this.isDragging ? 0.22 : 1.0;
-      const targetX = tipPos.x + this._userOffset.x + Math.sin(this.elapsed * 2.7) * 0.022 * tremorScale;
-      const targetY = tipPos.y + this._userOffset.y + Math.cos(this.elapsed * 2.1) * 0.020 * tremorScale;
-      const targetZ = tipPos.z + this._userOffset.z + Math.sin(this.elapsed * 1.8 + 1.1) * 0.016 * tremorScale;
+    if (cigCapsule) {
+      this._colScratch.set(targetX, targetY, targetZ);
+      this.resolveCollision(this._colScratch, cigCapsule);
+      targetX = this._colScratch.x;
+      targetY = this._colScratch.y;
+      targetZ = this._colScratch.z;
+    }
 
-      const followRate = this.isDragging ? 26.0 : 12.0;
-      const alpha = 1 - Math.exp(-followRate * dt);
-      if (!this._hasPrevPos) {
-        this._currentPos.set(targetX, targetY, targetZ);
-      } else {
-        this._currentPos.x += (targetX - this._currentPos.x) * alpha;
-        this._currentPos.y += (targetY - this._currentPos.y) * alpha;
-        this._currentPos.z += (targetZ - this._currentPos.z) * alpha;
-      }
+    const alpha = 1 - Math.exp(-followRate * dt);
+    if (!this._hasPrevPos) {
+      this._currentPos.set(targetX, targetY, targetZ);
+    } else {
+      this._currentPos.x += (targetX - this._currentPos.x) * alpha;
+      this._currentPos.y += (targetY - this._currentPos.y) * alpha;
+      this._currentPos.z += (targetZ - this._currentPos.z) * alpha;
+    }
+    if (cigCapsule) {
+      this.resolveCollision(this._currentPos, cigCapsule);
     }
 
     if (this._hasPrevPos) {
@@ -1395,6 +2126,12 @@ export class MatchLighterSystem {
 
     // 3. Real 3D Spatial Proximity Detection Between Flame Belly/Tip & Cigarette Tip
     const liveHeight = this.opts.flameHeight * this.heightMult * (0.35 + 0.65 * smoothstep(0, 1, this.flameIntensity));
+    this._flameBasePos.copy(this._currentPos);
+    this._flameTopPos.set(
+      this._currentPos.x + this.bendPos.x * 0.90 + this.draftX * 0.55,
+      this._currentPos.y + liveHeight * 0.94,
+      this._currentPos.z + this.bendPos.y * 0.90 + this.draftZ * 0.55,
+    );
     this._flameHotPos.set(
       this._currentPos.x + this.bendPos.x * 0.35,
       this._currentPos.y + liveHeight * 0.56,
@@ -1433,6 +2170,7 @@ export class MatchLighterSystem {
           this.state = IGNITION_STATE.LIT;
           this.isHolding = false;
           this.isDragging = false;
+          this._litTargetPos.copy(this._restWorldPos);
           this.spawnCrackle(tipPos, 6);
         } else if (this.ignitionProgress >= 0.42) {
           this.state = IGNITION_STATE.IGNITING;
@@ -1455,7 +2193,7 @@ export class MatchLighterSystem {
     if (this.group.visible) {
       this.group.position.copy(this._currentPos);
       const velTilt = THREE.MathUtils.clamp(-this._velMatch.x * 0.018, -0.22, 0.22);
-      this.stickGroup.rotation.z = 0.68 + velTilt + Math.sin(this.elapsed * 2.0) * 0.016;
+      this.stickGroup.rotation.z = 1.32 + velTilt + Math.sin(this.elapsed * 2.0) * 0.016;
       this.group.updateMatrixWorld(true);
 
       const u = this.coreMat.uniforms;
@@ -1494,11 +2232,22 @@ export class MatchLighterSystem {
         u.uCigR.value = 0;
       }
 
-      // Adaptive raymarch step count by camera distance (18 overview -> 28 extreme macro) + camera-inside flip!
+      // Adaptive raymarch step count (18 overview -> 36 deep macro) + dynamic RT resolution scale + camera-inside flip!
       if (ctx.camera && ctx.camera.position) {
         this._tmpCamLocal.copy(ctx.camera.position).applyMatrix4(u.uInvModel.value);
         const camDist = Math.hypot(this._tmpCamLocal.x, this._tmpCamLocal.y - 0.85, this._tmpCamLocal.z);
-        u.uSteps.value = camDist >= 11 ? 18 : camDist >= 6 ? 24 : 28;
+        this._lastCamDist = camDist;
+        const rawSteps = camDist >= 11 ? 18 : camDist >= 6 ? 24 : camDist >= 3.5 ? 28 : 36;
+        // Scale offscreen flame RT smoothly from halfResScale (0.65 at dist >= 8.0) up to full 1.0 at deep macro (dist <= 4.5)
+        const macroT = 1.0 - smoothstep(4.5, 8.0, camDist);
+        const rawScale = this.halfResScale + (1.0 - this.halfResScale) * macroT;
+        if (this.qualityTier === 'software') {
+          u.uSteps.value = Math.min(rawSteps, 18);
+          this._activeResScale = Math.min(rawScale, 0.65);
+        } else {
+          u.uSteps.value = rawSteps;
+          this._activeResScale = rawScale;
+        }
         const inside =
           Math.hypot(this._tmpCamLocal.x, this._tmpCamLocal.z) < 0.72 &&
           this._tmpCamLocal.y > -0.54 &&
@@ -1514,7 +2263,9 @@ export class MatchLighterSystem {
         1.42,
       );
       u.uHaloPulse.value = lightPulse;
-      this.headMat.emissiveIntensity = (0.14 + 0.38 * this.flameIntensity) * lightPulse;
+      const contactBoost = 1.0 + contactFactor * 0.22;
+      this.headMat.emissiveIntensity = (0.14 + 0.44 * this.flameIntensity) * lightPulse * contactBoost;
+      this.stickMat.emissiveIntensity = (0.10 + 0.46 * this.flameIntensity) * lightPulse * contactBoost;
       this.flameLight.position.set(
         this._currentPos.x,
         this._currentPos.y + this.opts.flameHeight * 0.44,
@@ -1534,10 +2285,13 @@ export class MatchLighterSystem {
         }
       }
     } else {
+      this.headMat.emissiveIntensity = 0;
+      this.stickMat.emissiveIntensity = 0;
       this.flameLight.intensity = 0;
       this._lightOut.intensity = 0;
     }
 
+    this.sparkMat.uniforms.uTime.value = this.elapsed;
     this.updateSparks(dt, wind);
     return this.getSnapshot();
   }
@@ -1562,16 +2316,23 @@ export class MatchLighterSystem {
       flameHeightMult: this.heightMult,
       flameSurge: this.surgeState,
       flameDir: this._flameDir,
+      flameBasePos: this._flameBasePos,
+      flameTopPos: this._flameTopPos,
+      flameIntensity: this.flameIntensity,
       smokeDrive,
     };
   }
 
   /**
-   * Render volumetric flame into a half-resolution offscreen WebGLRenderTarget (~4x fewer shaded pixels).
+   * Render volumetric flame into an adaptive-resolution offscreen RenderTarget
+   * (0.65x at overview for ~2.4x fill-rate savings, scaling smoothly up to 1.0x at deep macro zoom).
+   * Uses HalfFloat linear HDR RT under WebGPURenderer (avoiding double ACES tonemapping during WebGPURenderer's
+   * unified output pass), and RGBA8 + inline Hill ACES/sRGB fallback when HalfFloat RT is unavailable.
    * Call BEFORE renderer.render(scene, camera); then call compositeFlame(renderer) right after!
    */
   renderFlamePass(renderer, camera) {
-    if (!renderer || !camera || !this.volumeScene || !THREE.WebGLRenderTarget) return false;
+    const RenderTargetCtor = THREE.RenderTarget ?? THREE.WebGLRenderTarget;
+    if (!renderer || !camera || !this.volumeScene || !RenderTargetCtor) return false;
     if (!this.group.visible || this.flameIntensity <= 0.005) {
       this._usingHalfRes = false;
       return false;
@@ -1588,14 +2349,34 @@ export class MatchLighterSystem {
     this.coreMesh.matrix.copy(this.flameRoot.matrixWorld);
 
     renderer.getDrawingBufferSize(this._rtSizeScratch);
-    const w = Math.max(64, Math.round(this._rtSizeScratch.x * this.halfResScale));
-    const h = Math.max(64, Math.round(this._rtSizeScratch.y * this.halfResScale));
+    const maxScale = this.qualityTier === 'software' ? 0.65 : 1.0;
+    const scale = THREE.MathUtils.clamp(this._activeResScale ?? this.halfResScale, 0.5, maxScale);
+    // Quantize RT dimensions to 16px steps so smooth camera zooming avoids reallocating the RT every frame
+    const rawW = Math.max(64, Math.round(this._rtSizeScratch.x * scale));
+    const rawH = Math.max(64, Math.round(this._rtSizeScratch.y * scale));
+    const w = scale >= 0.99 ? this._rtSizeScratch.x : Math.max(64, Math.round(rawW / 16) * 16);
+    const h = scale >= 0.99 ? this._rtSizeScratch.y : Math.max(64, Math.round(rawH / 16) * 16);
     if (!this.flameRT) {
-      this.flameRT = new THREE.WebGLRenderTarget(w, h, {
+      const isNodeRenderer = Boolean(renderer.isWebGPURenderer || renderer.backend);
+      const gl = renderer.backend?.gl;
+      const canHalfFloatRT = Boolean(
+        THREE.HalfFloatType !== undefined &&
+        (renderer.backend?.isWebGPUBackend ||
+          !gl ||
+          gl.getExtension?.('EXT_color_buffer_float') ||
+          gl.getExtension?.('EXT_color_buffer_half_float')),
+      );
+      const useLinearHDR = Boolean(
+        isNodeRenderer &&
+        canHalfFloatRT &&
+        renderer.getOutputBufferType?.() !== THREE.UnsignedByteType,
+      );
+      this._flameRTIsLinearHDR = useLinearHDR;
+      this.flameRT = new RenderTargetCtor(w, h, {
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
         format: THREE.RGBAFormat,
-        type: THREE.UnsignedByteType,
+        type: useLinearHDR ? THREE.HalfFloatType : THREE.UnsignedByteType,
         depthBuffer: false,
         stencilBuffer: false,
       });
@@ -1609,10 +2390,15 @@ export class MatchLighterSystem {
     }
 
     // Offscreen pass has no depth buffer; occlusion is handled analytically via sdSolidMatch + cigCapsule!
-    // Enable explicit Hill ACES + sRGB inside coreMat because WebGLRenderer disables tonemapping on RenderTargets!
+    // Under WebGPURenderer (with HalfFloat linear HDR RT), output pure linear HDR (`uOffscreenEncode = 0.0`) so
+    // `compositeFlame()` blends linear HDR onto WebGPURenderer's internal `frameBufferTarget` and ACESFilmic + sRGB
+    // executes ONCE across the composited scene; on legacy WebGLRenderer / UnsignedByteType RGBA8 fallback where
+    // `WebGPURenderer`'s output pass is absent, encode inline Hill ACES + sRGB (`uOffscreenEncode = 1.0`).
+    const isNodeRenderer = Boolean(renderer.isWebGPURenderer || renderer.backend);
+    const encodeInlineAces = !this._flameRTIsLinearHDR && !isNodeRenderer;
     const prevDepthTest = this.coreMat.depthTest;
     this.coreMat.depthTest = false;
-    this.coreMat.uniforms.uOffscreenEncode.value = 1.0;
+    this.coreMat.uniforms.uOffscreenEncode.value = encodeInlineAces ? 1.0 : 0.0;
     this.coreMat.uniforms.uExposure.value = renderer.toneMappingExposure ?? 1.08;
     const prevTarget = renderer.getRenderTarget();
     const prevClearAlpha = renderer.getClearAlpha();
@@ -1635,7 +2421,7 @@ export class MatchLighterSystem {
   }
 
   /**
-   * Bilinearly composite the cached half-resolution volumetric flame RT onto the active framebuffer.
+   * Bilinearly composite the cached adaptive-resolution volumetric flame RT onto the active framebuffer.
    */
   compositeFlame(renderer) {
     if (!this._usingHalfRes || !renderer || !this.compositeScene || !this.compositeCamera || !this.flameRT) return;
@@ -1661,6 +2447,7 @@ export class MatchLighterSystem {
     this.coreGeo.dispose();
     this.coreMat.dispose();
     this.compositeGeo.dispose();
+    this.compositeMat.userData?._placeholderTex?.dispose();
     this.compositeMat.dispose();
     this.flameRT?.dispose();
     this.flameRT = null;
@@ -1670,7 +2457,10 @@ export class MatchLighterSystem {
 
     this.flameAtlas.dispose();
     this.woodTexture.dispose();
+    this.woodEmissiveTexture.dispose();
+    this.woodBumpTexture.dispose();
     this.headTexture.dispose();
     this.headEmissiveTexture.dispose();
+    this.headBumpTexture.dispose();
   }
 }
